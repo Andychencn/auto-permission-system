@@ -87,7 +87,8 @@
     "allowWrite": [
       ".",
       "/tmp",
-      "~"
+      "~/.*",
+      "~/.*/**"
     ],
     "denyWrite": [
       "~/.ssh",
@@ -97,6 +98,12 @@
     "askWrite": [
       ".env",
       ".env.*",
+      "*.pem",
+      "*.key",
+      "*.p12",
+      "*.pfx",
+      "*.keystore",
+      "*.ppk",
       ".netrc",
       ".npmrc",
       ".pypirc",
@@ -110,11 +117,28 @@
       "models-store.json",
       "trust.json",
       "audit.log",
+      "~/.aws",
+      "~/.kube",
+      "~/.docker",
+      "~/.config/gcloud",
       "~/.pi/agent/sessions",
+      "~/.pi/agent/settings.json",
+      "~/.pi/agent/skills",
+      "~/.agents",
       "~/.bashrc",
+      "~/.bash_login",
       "~/.zshrc",
+      "~/.zshenv",
+      "~/.zprofile",
+      "~/.zlogin",
       "~/.profile",
       "~/.bash_profile",
+      "~/.config/fish/config.fish",
+      "~/.local/bin",
+      "~/bin",
+      "~/.config/autostart",
+      "~/.config/systemd/user",
+      "~/Library/LaunchAgents",
       "~/.pi/agent/extensions",
       "~/.pi/agent/extensions/**"
     ]

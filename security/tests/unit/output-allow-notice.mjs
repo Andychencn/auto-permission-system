@@ -140,6 +140,25 @@ check(
 );
 clearGateNotes();
 
+const errorSecretResult = await gateSensitiveToolOutput(
+	{
+		toolName: 'bash',
+		toolCallId: 'call-err-secret',
+		input: { command: 'curl -v https://api.example' },
+		content: [{ type: 'text', text: 'HTTP/1.1 401\nAuthorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U' }],
+		isError: true,
+	},
+	contextFor([], KEEP_HIDDEN),
+	policy,
+);
+check('error output containing secrets is gated and withheld', errorSecretResult?.content?.[0]?.text.includes('was hidden') === true);
+check(
+	'error output gate attaches warning note',
+	gateNoteFor('call-err-secret') === 'Sensitive data protected: bash output was hidden from the AI (potential secrets detected).',
+);
+
+clearGateNotes();
+
 rmSync(scratchAgentDir, { recursive: true, force: true });
 
 console.log(`PASS=${pass}, FAIL=${fail}`);

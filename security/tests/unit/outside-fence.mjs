@@ -1,5 +1,8 @@
 // Outside-project fence for Layer 1 (ADR-014) and the shipped default deny list.
 // Imports the real lib (Node strips the types), like the other newer tests.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { loadDefaultPolicy, outsideProjectMode, outsideProjectReadCandidates, outsideProjectReadDenied, sandboxFilesystem } from '#core/index.ts';
 
 let pass = 0, fail = 0;
@@ -66,6 +69,38 @@ check('preflight: non-read command is ignored', cand('echo ~/.pi/agent').length 
 check('preflight: nonexistent path is ignored', cand('cat /nope/x', () => false).length === 0);
 check('preflight: cd segment is inspected', cand('cd ~/.pi/agent && ls').join() === '/home/me/.pi/agent');
 check('preflight: mode allow never asks', outsideProjectReadCandidates('ls /home/me/.pi/agent', cwd, home, fs(), yes).length === 0);
+
+const tempHome = mkdtempSync(join(tmpdir(), 'aps-home-dots-'));
+try {
+  mkdirSync(join(tempHome, '.npm'));
+  mkdirSync(join(tempHome, '.ssh'));
+  mkdirSync(join(tempHome, '.gnupg'));
+  mkdirSync(join(tempHome, 'Documents'));
+  writeFileSync(join(tempHome, '.bashrc'), '');
+  const tempCwd = join(tempHome, 'proj');
+  mkdirSync(tempCwd);
+
+  const dotPolicy = {
+    denyRead: ['~/.gnupg'],
+    allowWrite: ['.', '/tmp', '~/.*', '~/.*/**'],
+    denyWrite: ['~/.ssh', '~/.gnupg'],
+    outsideProject: { read: 'ask' },
+  };
+  const expanded = sandboxFilesystem(dotPolicy, { cwd: tempCwd, home: tempHome });
+
+  check('home-dots: allowWrite expands existing dot-entries', expanded.allowWrite.includes(join(tempHome, '.npm')) && expanded.allowWrite.includes(join(tempHome, '.bashrc')));
+  check('home-dots: allowWrite keeps . and /tmp', expanded.allowWrite.includes('.') && expanded.allowWrite.includes('/tmp'));
+  check('home-dots: allowWrite skips non-dot home dirs', !expanded.allowWrite.includes(join(tempHome, 'Documents')));
+  check('home-dots: allowWrite skips denyWrite dot-entries', !expanded.allowWrite.includes(join(tempHome, '.ssh')) && !expanded.allowWrite.includes(join(tempHome, '.gnupg')));
+  check('home-dots: allowWrite deduplicates dot-entries across ~/.* and ~/.*/**', expanded.allowWrite.filter((p) => p === join(tempHome, '.npm')).length === 1);
+  check('home-dots: allowRead keeps denyRead excluded under outsideProject ask', !expanded.allowRead.includes(join(tempHome, '.gnupg')) && !expanded.allowRead.includes(join(tempHome, 'Documents')));
+
+  const nonTmpHomePolicy = { ...dotPolicy, allowWrite: ['.', '~/.*', '~/.*/**'] };
+  check('home-dots: outsideProjectReadDenied still blocks non-dot home dirs', outsideProjectReadDenied(join(tempHome, 'Documents', 'notes.txt'), tempCwd, tempHome, nonTmpHomePolicy));
+  check('home-dots: outsideProjectReadDenied permits dot-folder cache paths', !outsideProjectReadDenied(join(tempHome, '.npm', 'cache.json'), tempCwd, tempHome, nonTmpHomePolicy));
+} finally {
+  rmSync(tempHome, { recursive: true, force: true });
+}
 
 console.log(`PASS=${pass}, FAIL=${fail}`);
 process.exit(fail ? 1 : 0);

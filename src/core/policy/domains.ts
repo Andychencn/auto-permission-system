@@ -10,7 +10,8 @@
 
 export function hostnameOf(url: string): string | null {
 	try {
-		return new URL(url).hostname.toLowerCase();
+		const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
+		return host || null;
 	} catch {
 		return null;
 	}

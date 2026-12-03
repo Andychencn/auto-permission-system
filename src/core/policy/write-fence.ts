@@ -54,6 +54,18 @@ const IN_PLACE_FLAG = /^(?:-i|--in-place)/;
 const REDIRECT_PATTERN = /^(?:\d*)(?:>>?|<)(.+)$/;
 const REDIRECT_OPERATOR_PATTERN = /^(?:\d*)(?:>>?|<)$/;
 const DATA_DESTINATION_PATTERN = /^of=(.+)$/;
+const FLAG_PREFIX_PATTERN = /^-/;
+const URL_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+const WHITESPACE_CHAR_PATTERN = /\s/;
+
+function isWriteTargetToken(token: string): boolean {
+	if (looksLikePath(token)) return true;
+
+	if (!token || FLAG_PREFIX_PATTERN.test(token) || URL_SCHEME_PATTERN.test(token)) return false;
+	if (WHITESPACE_CHAR_PATTERN.test(token)) return false;
+
+	return token.includes(".");
+}
 
 function isInlineCodeWrite(head: string, operands: readonly string[], segment: string): boolean {
 	if (!INLINE_CODE_HEADS.has(head)) return false;
@@ -80,7 +92,7 @@ function writePathCandidates(
 		const tokens = shellTokens(segment);
 		const { head, headIndex } = commandHead(tokens);
 		const operands = tokens.slice(headIndex + 1);
-		const pathOperands = operands.filter(looksLikePath);
+		const pathOperands = operands.filter(isWriteTargetToken);
 
 		for (let index = 0; index < operands.length; index++) {
 			const token = operands[index];

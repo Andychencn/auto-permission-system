@@ -1,5 +1,6 @@
 // Output gate: a data block is reported as unscannable instead of forwarded (ADR-018, ADR-042).
 import { collectExposure } from '#l2-guard/exposure.ts';
+import { scanToolOutput } from '#detect/index.ts';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { if (cond) pass++; else { fail++; console.log("FAIL:", name, "→", extra); } };
@@ -27,6 +28,12 @@ check('clean text stays clean', collectExposure([cleanText], 'grep', { flagNonTe
 
 const mixed = collectExposure([cleanText, image], 'mcp__shot__capture', { flagNonText: true });
 check('a mixed result reports the data block', mixed.types.length === 1 && mixed.hits.length === 1);
+
+const jsonFieldText = { type: 'text', text: '{"status":"ok","client_secret":"mycustomsecretvalue123"}' };
+const jsonExposure = collectExposure([jsonFieldText], 'bash (curl)');
+check('JSON-in-text sensitive field is caught by exposure', jsonExposure.types.includes('SENSITIVE_FIELD'));
+const jsonScan = scanToolOutput({ output: jsonFieldText.text });
+check('JSON-in-text scan returns redacted string output', typeof jsonScan.redactedOutput === 'string' && !jsonScan.redactedOutput.includes('mycustomsecretvalue123'));
 
 console.log(`PASS=${pass}, FAIL=${fail}`);
 process.exit(fail ? 1 : 0);

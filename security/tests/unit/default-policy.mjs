@@ -17,12 +17,40 @@ check('default: project files are writable (a write is not a leak)', !(fs.denyWr
 check('default: modelDenyRead is empty', (fs.modelDenyRead ?? []).length === 0);
 check('default: credential filenames ask on read', ['id_rsa', '*.pem', '*.key'].every((p) => (fs.askRead ?? []).includes(p)));
 check('default: agent secrets ask on read', ['auth.json', 'mcp.json', 'mcp-auth.json'].every((p) => (fs.askRead ?? []).includes(p)));
-check('default: code-execution writes ask', ['~/.bashrc', '~/.pi/agent/extensions'].every((p) => (fs.askWrite ?? []).includes(p)));
+check(
+	'default: code-execution, credential, and persistence writes ask',
+	[
+		'~/.bashrc',
+		'~/.zshenv',
+		'~/.zprofile',
+		'~/.zlogin',
+		'~/.bash_login',
+		'~/.config/fish/config.fish',
+		'~/.local/bin',
+		'~/bin',
+		'~/.pi/agent/extensions',
+		'~/.pi/agent/settings.json',
+		'~/.pi/agent/skills',
+		'~/.agents',
+		'~/.config/autostart',
+		'~/.config/systemd/user',
+		'~/Library/LaunchAgents',
+		'~/.aws',
+		'~/.kube',
+		'~/.docker',
+		'~/.config/gcloud',
+		'*.pem',
+		'*.key',
+	].every((p) => (fs.askWrite ?? []).includes(p)),
+);
 check('default: session transcripts ask by folder path, not as a bare name', (fs.askRead ?? []).includes('~/.pi/agent/sessions') && !(fs.askRead ?? []).includes('sessions'));
 check('default: a transcript file matches the sessions entry', matchesPolicyPattern(`${homedir()}/.pi/agent/sessions/--home-me-proj--/s.jsonl`, '~/.pi/agent/sessions', process.cwd(), homedir()));
 check('default: writing a transcript is asked', (fs.askWrite ?? []).includes('~/.pi/agent/sessions'));
 check('default: socket and localhost relaxations stay on (deliberate)', d?.network?.allowAllUnixSockets === true && d?.network?.allowLocalhost === true);
-check('default: allowWrite is project, /tmp and home', ['.', '/tmp', '~'].every((p) => (fs.allowWrite ?? []).includes(p)));
+check(
+	'default: allowWrite is project, /tmp and home dot-entries',
+	['.', '/tmp', '~/.*', '~/.*/**'].every((p) => (fs.allowWrite ?? []).includes(p)) && !(fs.allowWrite ?? []).includes('~'),
+);
 check('default: network allowlist is non-empty', Array.isArray(d?.network?.allowedDomains) && d.network.allowedDomains.length > 0);
 
 const baseline = shippedPolicy();

@@ -22,6 +22,39 @@ import type {
 	WalkState,
 } from "./types.ts";
 
+function scanPlainString(text: string, state: WalkState, shouldRedact: boolean): ToolOutputValue | undefined {
+	state.bytes = text.length;
+	const trimmed = text.trim();
+	let parsedJson: unknown;
+	let hasParsedJson = false;
+
+	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+		try {
+			parsedJson = JSON.parse(trimmed) as unknown;
+			hasParsedJson = true;
+		} catch (ignoredError) {
+			void ignoredError;
+		}
+	}
+
+	const leaf = scanLeaf(text, "output", state);
+	const walkedJson = hasParsedJson ? walk(parsedJson, "output", state, 0) : undefined;
+
+	if (!shouldRedact) {
+		return undefined;
+	}
+
+	if (leaf.count > 0) {
+		return redactText(leaf.processed).text;
+	}
+
+	if (hasParsedJson && state.findings.length > 0 && walkedJson !== undefined) {
+		return JSON.stringify(walkedJson);
+	}
+
+	return leaf.processed;
+}
+
 export function scanToolOutput(input: ToolOutputScanInput): ToolOutputScanResult {
 	const limitBytes = clampLimit(input.maxBytes);
 	const askThreshold = input.askThreshold ?? TOOL_OUTPUT_DEFAULT_ASK_THRESHOLD;
@@ -65,19 +98,9 @@ export function scanToolOutput(input: ToolOutputScanInput): ToolOutputScanResult
 	};
 
 	const isPlainString = typeof input.output === "string";
-	let redactedOutput: ToolOutputValue | undefined;
-
-	if (isPlainString) {
-		const text = input.output as string;
-		state.bytes = text.length;
-		const leaf = scanLeaf(text, "output", state);
-
-		if (input.redact !== false) {
-			redactedOutput = leaf.count > 0 ? redactText(leaf.processed).text : leaf.processed;
-		}
-	} else {
-		redactedOutput = walk(input.output, "output", state, 0);
-	}
+	const redactedOutput: ToolOutputValue | undefined = isPlainString
+		? scanPlainString(input.output as string, state, input.redact !== false)
+		: walk(input.output, "output", state, 0);
 
 	if (state.truncated) {
 		addFinding(state, {
@@ -91,11 +114,14 @@ export function scanToolOutput(input: ToolOutputScanInput): ToolOutputScanResult
 
 	const riskScore = aggregateScore(state.findings);
 	const decision = state.truncated || riskScore >= askThreshold ? "ask" : "allow";
-	const reason: ToolOutputReason = state.truncated
-		? "TRUNCATED_OUTPUT"
-		: riskScore >= askThreshold
-			? "SENSITIVE_OUTPUT"
-			: "CLEAN_OUTPUT";
+
+	let reason: ToolOutputReason = "CLEAN_OUTPUT";
+
+	if (state.truncated) {
+		reason = "TRUNCATED_OUTPUT";
+	} else if (riskScore >= askThreshold) {
+		reason = "SENSITIVE_OUTPUT";
+	}
 
 	const notable = [
 		...new Set(
@@ -109,12 +135,13 @@ export function scanToolOutput(input: ToolOutputScanInput): ToolOutputScanResult
 
 	const sizeNote = `${state.bytes}/${limitBytes} bytes`;
 
-	const summary =
-		decision === "allow"
-			? `Tool output looks clean (${sizeNote} scanned)`
-			: notable.length > 0
-				? `Tool output may contain secrets: ${notable.join(", ")} (${sizeNote} scanned)`
-				: `Tool output exceeded scan limits (${sizeNote})`;
+	let summary = `Tool output exceeded scan limits (${sizeNote})`;
+
+	if (decision === "allow") {
+		summary = `Tool output looks clean (${sizeNote} scanned)`;
+	} else if (notable.length > 0) {
+		summary = `Tool output may contain secrets: ${notable.join(", ")} (${sizeNote} scanned)`;
+	}
 
 	return {
 		decision,

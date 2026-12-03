@@ -80,14 +80,56 @@ export function hasPatternDenyReadMatch(absolute: string, cwd: string, policy: P
 	return null;
 }
 
+function isScopedAllowForAsk(allowPattern: string, askPattern: string, absPath: string, cwd: string): boolean {
+	const home = homedir();
+	const expandedAllow = normalizeUserPath(allowPattern, home);
+	const expandedAsk = normalizeUserPath(askPattern, home);
+	const resolvedAllow = expandedAllow === "." ? canonicalize(cwd, cwd) : expandedAllow;
+	const resolvedAsk = expandedAsk === "." ? canonicalize(cwd, cwd) : expandedAsk;
+
+	if (resolvedAsk.startsWith("/")) {
+		const askBase = resolvedAsk.endsWith("/**") ? resolvedAsk.slice(0, -3) : resolvedAsk;
+
+		if (!resolvedAllow.startsWith("/")) return false;
+
+		if (askBase.includes("*")) {
+			const staticPrefix = askBase.split("*")[0];
+			return resolvedAllow.startsWith(staticPrefix) && resolvedAllow.length > staticPrefix.length;
+		}
+
+		return resolvedAllow === askBase || resolvedAllow.startsWith(`${askBase}/`);
+	}
+
+	const fileName = absPath.slice(absPath.lastIndexOf("/") + 1);
+
+	if (!resolvedAllow.startsWith("/")) {
+		return matchPattern(fileName, allowPattern, cwd);
+	}
+
+	return resolvedAllow === absPath || resolvedAllow.endsWith(`/${fileName}`);
+}
+
 /** A path the user chose to be asked about, not hard-denied (ADR-019). */
 export function isAskRead(rawPath: string, cwd: string, policy: Policy): string | null {
 	const absolute = canonicalize(rawPath, cwd);
+
 	if (isOverridden(absolute, cwd, policy.overrides?.allowRead)) return null;
-	if (isOverridden(absolute, cwd, policy.filesystem.allowRead)) return null;
+
+	const allowReadPatterns = policy.filesystem.allowRead ?? [];
+
 	for (const pattern of policy.filesystem.askRead ?? []) {
-		if (matchPattern(absolute, pattern, cwd)) return `askRead matched "${pattern}" → ${absolute}`;
+		if (!matchPattern(absolute, pattern, cwd)) continue;
+
+		const isExplicitlyAllowed = allowReadPatterns.some(
+			(allowPattern) =>
+				matchPattern(absolute, allowPattern, cwd) && isScopedAllowForAsk(allowPattern, pattern, absolute, cwd),
+		);
+
+		if (isExplicitlyAllowed) continue;
+
+		return `askRead matched "${pattern}" → ${absolute}`;
 	}
+
 	return null;
 }
 

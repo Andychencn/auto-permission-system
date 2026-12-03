@@ -44,6 +44,63 @@ export {
 const DEFAULT_KILL_TIMEOUT_MILLISECONDS = 1000;
 const MAXIMUM_EXECUTION_ATTEMPTS = 4;
 
+const SENSITIVE_ENV_SUFFIX =
+	/_(?:API_KEY|SECRET_KEY|ACCESS_KEY|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD)$/i;
+
+const SENSITIVE_ENV_NAMES = new Set([
+	"OPENAI_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"GEMINI_API_KEY",
+	"GOOGLE_API_KEY",
+	"OPENROUTER_API_KEY",
+	"GROQ_API_KEY",
+	"MISTRAL_API_KEY",
+	"DEEPSEEK_API_KEY",
+	"COHERE_API_KEY",
+	"AZURE_OPENAI_API_KEY",
+	"AWS_ACCESS_KEY_ID",
+	"AWS_SECRET_ACCESS_KEY",
+	"AWS_SESSION_TOKEN",
+	"GITHUB_TOKEN",
+	"GH_TOKEN",
+	"NPM_TOKEN",
+	"NODE_AUTH_TOKEN",
+	"PYPI_API_TOKEN",
+	"SLACK_TOKEN",
+	"SLACK_BOT_TOKEN",
+	"DISCORD_TOKEN",
+	"STRIPE_SECRET_KEY",
+]);
+
+const PRESERVED_ENV_NAMES = new Set([
+	"SSH_AUTH_SOCK",
+	"GPG_AGENT_INFO",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"NO_PROXY",
+	"http_proxy",
+	"https_proxy",
+	"no_proxy",
+]);
+
+export function sanitizeBashEnvironment(baseEnv: NodeJS.ProcessEnv, temporaryDirectory: string): NodeJS.ProcessEnv {
+	const sanitized: NodeJS.ProcessEnv = {};
+
+	for (const [key, value] of Object.entries(baseEnv)) {
+		if (value === undefined) continue;
+
+		if (!PRESERVED_ENV_NAMES.has(key) && (SENSITIVE_ENV_NAMES.has(key) || SENSITIVE_ENV_SUFFIX.test(key))) {
+			continue;
+		}
+
+		sanitized[key] = value;
+	}
+
+	sanitized.TMPDIR = `${temporaryDirectory}/`;
+
+	return sanitized;
+}
+
 export function createSandboxedBashOps(options?: SandboxedBashOptions): BashOperations {
 	return {
 		async exec(command, workingDirectory, { onData, signal, timeout }) {
@@ -155,7 +212,7 @@ export function createSandboxedBashOps(options?: SandboxedBashOptions): BashOper
 						cwd: workingDirectory,
 						detached: true,
 						stdio: ["ignore", "pipe", "pipe"],
-						env: { ...process.env, TMPDIR: `${temporaryDirectory}/` },
+						env: sanitizeBashEnvironment(process.env, temporaryDirectory),
 					});
 
 					let timeoutHandle: NodeJS.Timeout | undefined;

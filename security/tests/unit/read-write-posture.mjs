@@ -117,5 +117,42 @@ check("an allowWrite override cannot un-deny denyWrite", isDeniedWrite(`${home}/
 check("an allowRead override still beats askRead", isAskRead(`${home}/ask-only/x`, home, overridePolicy) === null);
 check("an allowWrite override still beats askWrite", isDeniedWrite(`${home}/ask-write-only/x`, home, overridePolicy) === null);
 
+const homeDotsPolicy = policy({
+	allowWrite: [".", "/tmp", "~/.*", "~/.*/**"],
+	denyWrite: ["~/.ssh", "~/.gnupg", "~/.pi/agent/auth.json"],
+	askWrite: [
+		"*.pem",
+		"*.key",
+		"~/.aws",
+		"~/.kube",
+		"~/.docker",
+		"~/.config/gcloud",
+		"~/.zshenv",
+		"~/.local/bin",
+		"~/bin",
+		"~/.pi/agent/settings.json",
+		"~/.pi/agent/skills",
+		"~/.agents",
+		"~/.config/autostart",
+		"~/.config/systemd/user",
+		"~/Library/LaunchAgents",
+	],
+});
+
+check("home dots: dot-folder subpath is writable", isDeniedWrite(`${home}/.npm/cache/pkg.tgz`, cwd, homeDotsPolicy) === null);
+check("home dots: non-dot home folder is not writable", (isDeniedWrite(`${home}/Documents/notes.txt`, cwd, homeDotsPolicy) ?? "").includes("not under any allowWrite root"));
+check("home dots: ~/bin is caught by askWrite", (isDeniedWrite(`${home}/bin/mytool`, cwd, homeDotsPolicy) ?? "").startsWith("askWrite matched"));
+check("home dots: ~/.local/bin is caught by askWrite", (isDeniedWrite(`${home}/.local/bin/git`, cwd, homeDotsPolicy) ?? "").startsWith("askWrite matched"));
+check("home dots: ~/.zshenv is caught by askWrite", (isDeniedWrite(`${home}/.zshenv`, cwd, homeDotsPolicy) ?? "").startsWith("askWrite matched"));
+check("home dots: ~/.pi/agent/settings.json is caught by askWrite", (isDeniedWrite(`${home}/.pi/agent/settings.json`, cwd, homeDotsPolicy) ?? "").startsWith("askWrite matched"));
+check("home dots: ~/.kube/config is caught by askWrite", (isDeniedWrite(`${home}/.kube/config`, cwd, homeDotsPolicy) ?? "").startsWith("askWrite matched"));
+check("home dots: ~/.config/autostart asks on bash write", askWriteCandidates("touch ~/.config/autostart/evil.desktop", cwd, home, homeDotsPolicy.filesystem, (p) => p).includes(`${home}/.config/autostart/evil.desktop`));
+check("home dots: ~/.aws asks on bash write", askWriteCandidates("echo x > ~/.aws/credentials", cwd, home, homeDotsPolicy.filesystem, (p) => p).includes(`${home}/.aws/credentials`));
+check("home dots: *.pem asks on bash write", askWriteCandidates("touch cert.pem", cwd, home, homeDotsPolicy.filesystem, (p) => p).includes(`${cwd}/cert.pem`));
+
+const broadAllowRead = policy({ askRead: ["~/.aws", ".env"], allowRead: ["~", "."] });
+check("broad allowRead ~ does not disable askRead for ~/.aws", (isAskRead(awsConfig, cwd, broadAllowRead) ?? "").startsWith("askRead matched"));
+check("broad allowRead . does not disable askRead for .env", (isAskRead(projectEnv, cwd, broadAllowRead) ?? "").startsWith("askRead matched"));
+
 console.log(`PASS=${pass}, FAIL=${fail}`);
 process.exit(fail ? 1 : 0);

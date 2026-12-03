@@ -27,6 +27,12 @@ check('programId: mcp__composio_io__search returns undefined (MCP excluded)', pr
 check('programId: read tool returns undefined', programIdForToolCall('read', { path: '/etc/foo' }) === undefined);
 check('programId: bash without command returns undefined', programIdForToolCall('bash', {}) === undefined);
 check('programId: empty toolName returns undefined', programIdForToolCall('', { command: 'x' }) === undefined);
+check('bashBinary: chained commands return undefined', bashBinary('composio list && cat .env') === undefined);
+check('bashBinary: semicolon commands return undefined', bashBinary('composio list; printenv') === undefined);
+check('bashBinary: piped commands return undefined', bashBinary('composio list | head -n 5') === undefined);
+check('bashBinary: command substitution returns undefined', bashBinary('echo $(cat .env)') === undefined);
+check('bashBinary: wrapper shell command returns undefined', bashBinary("sh -c 'cat .env'") === undefined);
+check('bashBinary: quoted && inside arg stays single program', bashBinary("composio search 'a && b'") === 'composio');
 
 console.log(`PASS=${pass}, FAIL=${fail}`);
 process.exit(fail ? 1 : 0);

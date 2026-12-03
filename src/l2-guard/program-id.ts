@@ -6,13 +6,20 @@
  * conversation grant (`isProgramOutputGranted`). Pure functions, no pi / fs / audit.
  */
 
+import { commandSegments } from "#core/index.ts";
+
 /** Strip env assignments (`FOO=bar`), common wrappers (sudo, nice, command, …), and the
  *  flags they take to find the real binary name in a bash command. Handles `nice -n 10`,
  *  `sudo -u user -- composio`, `command -v`, `strace -f -o /tmp/log aws s3 ls`, etc.
- *  Returns undefined for empty input. */
+ *  Returns undefined for empty input or multi-command chains/pipelines. */
 export function bashBinary(command: string | undefined): string | undefined {
 	if (!command) return undefined;
-	const tokens = command.trim().split(/\s+/).filter(Boolean);
+
+	const segments = commandSegments(command);
+
+	if (segments.length !== 1) return undefined;
+
+	const tokens = segments[0].trim().split(/\s+/).filter(Boolean);
 	let i = 0;
 	while (i < tokens.length && /^[A-Z_][A-Z0-9_]*=/.test(tokens[i])) i++;
 	const WRAPPERS = new Set(["sudo", "nice", "command", "time", "strace", "stdbuf", "timeout"]);

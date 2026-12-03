@@ -33,6 +33,9 @@ import { GUARD_NAME, POLICY_NOTICE } from "#shared/messages.ts";
 
 /** Tools that print names and never open the file they name. */
 const NAME_ONLY_SEARCH_TOOLS = new Set(["ls", "find"]);
+const SYMBOL_READ_TOOLS = new Set(["read_symbol", "read_enclosing"]);
+const URL_FETCH_TOOLS = new Set(["fetch_content", "get_search_content", "read_url_content"]);
+const URL_SEARCH_TOOLS = new Set(["web_search", "google_search"]);
 
 /**
  * What the search tool can actually see. `ls`/`find` list names; a `grep` over
@@ -163,15 +166,31 @@ export default function (pi: ExtensionAPI) {
 			recordProgramIdForCall(event.toolCallId, programId);
 		}
 
+		const toolInput = event.input as Record<string, unknown> | undefined;
+		let readTargetPath: string | null = null;
+
 		if (isToolCallEventType("read", event)) {
-			const result = await checkReadAccess(event.input.path, "read", context, policy, undefined, event.toolCallId);
+			readTargetPath = event.input.path;
+		} else if (SYMBOL_READ_TOOLS.has(event.toolName) && typeof toolInput?.path === "string") {
+			readTargetPath = toolInput.path;
+		}
+
+		if (readTargetPath !== null) {
+			const result = await checkReadAccess(
+				readTargetPath,
+				event.toolName,
+				context,
+				policy,
+				ReadExposure.Content,
+				event.toolCallId,
+			);
 
 			if (result) {
 				return result;
 			}
 
 			if (policy.mode === "advanced-secure") {
-				const canonicalPath = canonicalize(event.input.path, context.cwd);
+				const canonicalPath = canonicalize(readTargetPath, context.cwd);
 				const classification = classifyFilename(canonicalPath);
 
 				if (classification.risk === "strong") {
@@ -219,9 +238,7 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 
-		const toolInput = event.input as Record<string, unknown> | undefined;
-
-		if (event.toolName === "fetch_content" || event.toolName === "get_search_content") {
+		if (URL_FETCH_TOOLS.has(event.toolName)) {
 			const subagentReason = subagentNetworkBlock(context as { hasUI?: boolean; sessionManager?: unknown }, policy);
 
 			if (subagentReason) {
@@ -253,11 +270,28 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 
-		if (event.toolName === "web_search") {
+		if (URL_SEARCH_TOOLS.has(event.toolName)) {
 			const subagentReason = subagentNetworkBlock(context as { hasUI?: boolean; sessionManager?: unknown }, policy);
 
 			if (subagentReason) {
 				return { block: true, reason: subagentReason };
+			}
+
+			const targetUrls = extractUrlsFromInput(toolInput);
+
+			if (targetUrls.length) {
+				const networkResult = await checkNetworkAccess(
+					targetUrls,
+					event.toolName,
+					context,
+					policy,
+					(domain) => emitDomainGrant(pi.events, domain),
+					event.toolCallId,
+				);
+
+				if (networkResult) {
+					return networkResult;
+				}
 			}
 		}
 

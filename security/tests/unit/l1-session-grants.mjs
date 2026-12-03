@@ -13,7 +13,7 @@ const agentDir = mkdtempSync(join(tmpdir(), "aps-session-agent-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
 const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
-const { clearFilesystemSessionGrants, createSandboxedBashOps, filesystemSessionGrantSummary } = await import("#l1-sandbox/bash-ops.ts");
+const { clearFilesystemSessionGrants, createSandboxedBashOps, filesystemSessionGrantSummary, sanitizeBashEnvironment } = await import("#l1-sandbox/bash-ops.ts");
 
 let pass = 0;
 let fail = 0;
@@ -265,6 +265,28 @@ check("askRead conversation grant audited", auditLog.includes('"decision":"sessi
 
 clearFilesystemSessionGrants();
 check("clearFilesystemSessionGrants clears the summary", filesystemSessionGrantSummary() === "", filesystemSessionGrantSummary());
+
+{
+	const sanitized = sanitizeBashEnvironment(
+		{
+			PATH: "/usr/bin",
+			HOME: "/home/me",
+			HTTPS_PROXY: "http://127.0.0.1:8080",
+			SSH_AUTH_SOCK: "/tmp/ssh.sock",
+			OPENAI_API_KEY: "sk-test",
+			AWS_SECRET_ACCESS_KEY: "secret",
+			MY_CUSTOM_TOKEN: "tok",
+			CUSTOM_API_KEY: "key",
+			GITHUB_TOKEN: "ghp-test",
+		},
+		"/tmp/pi-scratch",
+	);
+
+	check("sanitizeBashEnvironment strips known and suffix-matched secret env vars", sanitized.OPENAI_API_KEY === undefined && sanitized.AWS_SECRET_ACCESS_KEY === undefined && sanitized.CUSTOM_API_KEY === undefined && sanitized.GITHUB_TOKEN === undefined);
+	check("sanitizeBashEnvironment keeps safe non-secret vars", sanitized.PATH === "/usr/bin" && sanitized.HTTPS_PROXY === "http://127.0.0.1:8080" && sanitized.SSH_AUTH_SOCK === "/tmp/ssh.sock");
+	check("sanitizeBashEnvironment leaves non-matching token suffixes untouched only when not secret suffix", sanitized.MY_CUSTOM_TOKEN === "tok");
+	check("sanitizeBashEnvironment sets TMPDIR", sanitized.TMPDIR === "/tmp/pi-scratch/");
+}
 
 rmSync(cwd, { recursive: true, force: true });
 rmSync(outside, { recursive: true, force: true });

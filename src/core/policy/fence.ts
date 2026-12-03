@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { existsSync, readdirSync, type Dirent } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { firstMatchingPattern, normalizeAbs, somePatternMatches, toSandboxPatterns } from "./patterns.ts";
 import { commandHead, commandSegments, shellTokens } from "./shell-command.ts";
 import { embeddedPathTokens, listDirectoryFiles, resolveTokenPaths, type PathCandidateOptions } from "./path-tokens.ts";
@@ -340,12 +340,77 @@ export function commandMentionsPath(
 	return false;
 }
 
+const HOME_DOT_ALLOW_PATTERNS = new Set(["~/.*", "~/.*/**"]);
+
+function isHomeDotAllowPattern(pattern: string, home: string): boolean {
+	if (HOME_DOT_ALLOW_PATTERNS.has(pattern)) return true;
+
+	const normalizedHome = normalizeAbs(home);
+
+	return pattern === `${normalizedHome}/.*` || pattern === `${normalizedHome}/.*/**`;
+}
+
+function expandAllowWriteEntries(
+	allowWrite: readonly string[],
+	denyWrite: readonly string[],
+	cwd: string,
+	home: string,
+): string[] {
+	const expanded: string[] = [];
+	const seen = new Set<string>();
+	let homeDotsExpanded = false;
+
+	const pushUnique = (entry: string): void => {
+		if (!seen.has(entry)) {
+			seen.add(entry);
+			expanded.push(entry);
+		}
+	};
+
+	for (const pattern of allowWrite) {
+		if (!isHomeDotAllowPattern(pattern, home)) {
+			pushUnique(pattern);
+			continue;
+		}
+
+		if (homeDotsExpanded) continue;
+		homeDotsExpanded = true;
+
+		let entries: Dirent[];
+
+		try {
+			entries = readdirSync(home, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+
+		for (const entry of entries) {
+			if (!entry.name.startsWith(".") || entry.name === "." || entry.name === "..") continue;
+
+			const fullPath = join(home, entry.name);
+
+			if (!existsSync(fullPath)) continue;
+			if (somePatternMatches(fullPath, denyWrite, cwd, home)) continue;
+
+			pushUnique(fullPath);
+		}
+	}
+
+	return expanded;
+}
+
 export function sandboxFilesystem(
 	filesystem: FilesystemPolicy,
 	options: { cwd: string; home: string },
 ): { denyRead: string[]; allowRead: string[]; allowWrite: string[]; denyWrite: string[] } {
 	const denyRead = toSandboxPatterns(filesystem.denyRead);
 	const allowRead = toSandboxPatterns(filesystem.allowRead ?? []);
+	const expandedAllowWrite = expandAllowWriteEntries(
+		filesystem.allowWrite,
+		filesystem.denyWrite,
+		options.cwd,
+		options.home,
+	);
 
 	if (outsideProjectMode(filesystem) !== ReadPosture.Allow) {
 		for (const fencePath of [options.home, dirname(options.cwd)]) {
@@ -354,10 +419,14 @@ export function sandboxFilesystem(
 			}
 		}
 
-		const grants = [options.cwd, ...filesystem.allowWrite, ...(filesystem.outsideProject?.allowRead ?? [])];
+		const grants = [options.cwd, ...expandedAllowWrite, ...(filesystem.outsideProject?.allowRead ?? [])];
 
 		for (const grant of grants) {
 			const pattern = toSandboxPatterns([grant])[0];
+
+			if (pattern.startsWith("/") && somePatternMatches(pattern, filesystem.denyRead, options.cwd, options.home)) {
+				continue;
+			}
 
 			if (!allowRead.includes(pattern)) {
 				allowRead.push(pattern);
@@ -368,7 +437,7 @@ export function sandboxFilesystem(
 	return {
 		denyRead,
 		allowRead,
-		allowWrite: [...filesystem.allowWrite],
+		allowWrite: expandedAllowWrite,
 		denyWrite: toSandboxPatterns(filesystem.denyWrite),
 	};
 }

@@ -135,7 +135,7 @@ export async function gateSensitiveToolOutput(
 	context: ExtensionContext,
 	policy: Policy,
 ): Promise<ToolResultEventResult | undefined> {
-	if (event.isError || policy.mode !== "advanced-secure") {
+	if (policy.mode !== "advanced-secure") {
 		return undefined;
 	}
 

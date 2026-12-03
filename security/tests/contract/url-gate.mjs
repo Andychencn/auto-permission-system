@@ -13,6 +13,7 @@ const policy = {
 };
 
 check('denied exact', deniedUrlReason('https://evil.com/x', policy) === 'denied domain: evil.com');
+check('denied trailing dot', deniedUrlReason('https://evil.com./x', policy) === 'denied domain: evil.com');
 check('denied wildcard', deniedUrlReason('https://sub.blocked.com/a', policy) === 'denied domain: sub.blocked.com');
 check('denied case-folded', deniedUrlReason('https://EVIL.com', policy) === 'denied domain: evil.com');
 check('allowed host is not denied', deniedUrlReason('https://github.com', policy) === null);
@@ -21,6 +22,8 @@ check('invalid url is not denied', deniedUrlReason('not-a-url', policy) === null
 
 check('isAllowedUrl reports the deny', isAllowedUrl('https://evil.com', policy) === 'denied domain: evil.com');
 check('isAllowedUrl allows an allowlist host', isAllowedUrl('https://docs.github.com', policy) === null);
+check('isAllowedUrl allows an allowlist host with trailing dot', isAllowedUrl('https://docs.github.com./x', policy) === null);
+check('isAllowedUrl rejects empty dot host', isAllowedUrl('https://./x', policy) === 'not a valid URL: https://./x');
 check('isAllowedUrl allows an override host', isAllowedUrl('https://extra.com/x', policy) === null);
 check('isAllowedUrl asks for an unknown host', isAllowedUrl('https://unknown.com', policy) === 'domain not in allowlist: unknown.com');
 check('isAllowedUrl rejects a non-URL', isAllowedUrl('not-a-url', policy) === 'not a valid URL: not-a-url');
