@@ -61,6 +61,8 @@ export type AskKind = {
 	command?: string;
 	projectTrusted?: boolean;
 	credentialOnly?: boolean;
+	timeoutMs?: number;
+	rpcMeta?: Record<string, unknown>;
 };
 
 const SYSTEM_DIRECTORIES = SYSTEM_FOLDERS;
@@ -425,11 +427,14 @@ async function askCredentialSelect(
 	headerText: string,
 	body: PromptBody,
 	options: Array<{ value: string; label: string; key: string }>,
+	timeoutMs?: number,
+	rpcMeta?: Record<string, unknown>,
 ): Promise<{ picked: string | undefined; expired: boolean }> {
-	return askSelect(context, `${ICON.cred}  ${headerText}`, options, undefined, {
+	return askSelect(context, `${ICON.cred}  ${headerText}`, options, timeoutMs, {
 		footer: "Default: No",
 		fields: body.fields,
 		findings: body.findings,
+		rpcMeta,
 	});
 }
 
@@ -455,7 +460,14 @@ export async function askDecision(
 			{ value: "Yes, allow this one read", label: "Yes, allow this one read", key: "y" },
 		];
 
-		const { picked, expired } = await askCredentialSelect(context, promptHeader, promptBody, promptOptions);
+		const { picked, expired } = await askCredentialSelect(
+			context,
+			promptHeader,
+			promptBody,
+			promptOptions,
+			askDetails.timeoutMs,
+			askDetails.rpcMeta,
+		);
 		if (expired) {
 			return Decision.TimedOut;
 		}
@@ -473,6 +485,8 @@ export async function askDecision(
 		session: true,
 		sessionLabel,
 		icon: selectPromptIcon(action, askDetails),
+		timeoutMs: askDetails.timeoutMs,
+		rpcMeta: askDetails.rpcMeta,
 	};
 
 	if (action === AskAction.Network) {

@@ -93,6 +93,23 @@ const READ_COMMANDS = new Set([
 	"xargs",
 	"parallel",
 	"tr",
+	"type",
+	"get-content",
+	"gc",
+	"select-string",
+	"sls",
+	"get-childitem",
+	"gci",
+	"dir",
+	"get-item",
+	"gi",
+	"get-itemproperty",
+	"gp",
+	"findstr",
+	"tsx",
+	"powershell",
+	"pwsh",
+	"cmd",
 ]);
 
 const RECURSIVE_SEARCH_COMMANDS = new Set(["grep", "rg", "ag", "ack", "find", "tree", "du", "fd"]);
@@ -189,12 +206,13 @@ function readPathCandidates(
 	for (const segment of commandSegments(command)) {
 		const tokens = shellTokens(segment);
 		const { head, headIndex } = commandHead(tokens);
+		const loweredHead = head.toLowerCase();
 
-		if (!READ_COMMANDS.has(head)) continue;
+		if (!READ_COMMANDS.has(loweredHead)) continue;
 
-		const exposure = NAME_ONLY_COMMANDS.has(head) ? ReadExposure.Name : ReadExposure.Content;
+		const exposure = NAME_ONLY_COMMANDS.has(loweredHead) ? ReadExposure.Name : ReadExposure.Content;
 
-		if (head === "find") {
+		if (loweredHead === "find") {
 			const findCandidates = findReadCandidates(
 				tokens.slice(headIndex + 1),
 				workingDirectory,
@@ -209,12 +227,12 @@ function readPathCandidates(
 			}
 		}
 
-		const isRecursiveSearch = RECURSIVE_SEARCH_COMMANDS.has(head);
+		const isRecursiveSearch = RECURSIVE_SEARCH_COMMANDS.has(loweredHead);
 		const listDirectory = options.listDirectory ?? listDirectoryFiles;
 		const skipsHiddenEntries =
-			HIDDEN_SKIPPING_COMMANDS.has(head) && !tokens.some((token) => HIDDEN_VISIBILITY_FLAGS.has(token));
+			HIDDEN_SKIPPING_COMMANDS.has(loweredHead) && !tokens.some((token) => HIDDEN_VISIBILITY_FLAGS.has(token));
 
-		for (const rawToken of readTargetTokens(head, tokens.slice(headIndex + 1))) {
+		for (const rawToken of readTargetTokens(loweredHead, tokens.slice(headIndex + 1))) {
 			for (const token of embeddedPathTokens(rawToken)) {
 				for (const absolutePath of resolveTokenPaths(token, workingDirectory, homeDirectory, options)) {
 					if (isRecursiveSearch) {
@@ -255,6 +273,48 @@ export function outsideProjectReadCandidates(
 			!somePatternMatches(candidatePath, filesystem.denyRead, workingDirectory, homeDirectory) &&
 			outsideProjectReadDenied(candidatePath, workingDirectory, homeDirectory, filesystem),
 	);
+}
+
+export function deniedReadCandidates(
+	command: string,
+	workingDirectory: string,
+	homeDirectory: string,
+	filesystem: FilesystemPolicy,
+	resolvePath: (path: string) => string = (path) => path,
+	options: PathCandidateOptions = {},
+): string[] {
+	const denyPatterns = [...filesystem.denyRead, ...(filesystem.modelDenyRead ?? [])];
+	if (!denyPatterns.length) return [];
+
+	const found = new Set<string>();
+	const checkAll = () => true;
+
+	for (const candidate of readPathCandidates(command, workingDirectory, homeDirectory, checkAll, options)) {
+		if (candidate.exposure !== ReadExposure.Content) continue;
+		const resolved = normalizeAbs(resolvePath(candidate.path));
+		if (somePatternMatches(resolved, denyPatterns, workingDirectory, homeDirectory)) {
+			found.add(resolved);
+		}
+	}
+
+	// Also scan quoted/embedded path tokens in every command segment (covers inline scripts and PowerShell aliases).
+	for (const segment of commandSegments(command)) {
+		const tokens = shellTokens(segment);
+		const { headIndex } = commandHead(tokens);
+		for (const rawToken of tokens.slice(headIndex + 1)) {
+			for (const token of embeddedPathTokens(rawToken)) {
+				if (token === "." || token === "..") continue;
+				for (const absolutePath of resolveTokenPaths(token, workingDirectory, homeDirectory, options)) {
+					const resolved = normalizeAbs(resolvePath(absolutePath));
+					if (somePatternMatches(resolved, denyPatterns, workingDirectory, homeDirectory)) {
+						found.add(resolved);
+					}
+				}
+			}
+		}
+	}
+
+	return [...found];
 }
 
 export function askReadCandidates(

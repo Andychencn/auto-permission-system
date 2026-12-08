@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { matchesPolicyPattern, normalizeAbs } from "./patterns.ts";
-import { normalizeUserPath } from "./user-path.ts";
+import { isRootedPath, normalizeUserPath, toPosixPath } from "./user-path.ts";
 
 const FLAG_PATTERN = /^-/;
 const URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -58,11 +58,13 @@ export function isDirectoryPath(absolutePath: string): boolean | undefined {
 export function looksLikePath(token: string): boolean {
 	if (!token || FLAG_PATTERN.test(token) || URL_PATTERN.test(token)) return false;
 	if (token === "." || token === "..") return true;
-	if (token.startsWith("~") || token.startsWith("/")) return true;
-	if (token.startsWith("./") || token.startsWith("../")) return true;
+	if (token.startsWith("~") || token.startsWith("/") || /^[A-Za-z]:[\\/]/.test(token)) return true;
+	if (/^\.\.?[\\/]/.test(token)) return true;
 	if (token.startsWith(".") && token.length > 1) return true;
+	// Treat backslash as path separator only when not escaping a regex metacharacter (e.g. `\.env`).
+	if (token.includes("/") || /[A-Za-z0-9_-]\\[A-Za-z0-9_.-]/.test(token)) return true;
 
-	return token.includes("/");
+	return false;
 }
 
 export function embeddedPathTokens(token: string): string[] {
@@ -86,9 +88,9 @@ export function embeddedPathTokens(token: string): string[] {
 function toAbsolutePath(token: string, workingDirectory: string, homeDirectory: string): string {
 	const normalizedToken = normalizeUserPath(token, homeDirectory);
 
-	if (normalizedToken.startsWith("/")) return normalizeAbs(normalizedToken);
+	if (isRootedPath(normalizedToken)) return normalizeAbs(normalizedToken);
 
-	return normalizeAbs(`${workingDirectory.replace(TRAILING_SLASHES, "")}/${normalizedToken}`);
+	return normalizeAbs(`${toPosixPath(workingDirectory).replace(TRAILING_SLASHES, "")}/${normalizedToken}`);
 }
 
 function expandGlobPattern(absolutePattern: string): string[] {
@@ -120,10 +122,12 @@ function isSkippedEntry(entry: string): boolean {
 export function listDirectoryFiles(absoluteDirectory: string, maximumDepth: number = UNLIMITED_DEPTH): string[] {
 	try {
 		const entries = readdirSync(absoluteDirectory, { recursive: true, encoding: "utf8" });
+		const base = toPosixPath(absoluteDirectory).replace(TRAILING_SLASHES, "");
 
 		return entries
+			.map((entry) => toPosixPath(entry))
 			.filter((entry) => entryDepth(entry) <= maximumDepth && !isSkippedEntry(entry))
-			.map((entry) => `${absoluteDirectory.replace(TRAILING_SLASHES, "")}/${entry}`)
+			.map((entry) => `${base}/${entry}`)
 			.slice(0, MAXIMUM_DIRECTORY_FILES);
 	} catch {
 		return [];
@@ -142,9 +146,10 @@ export function listDirectoryFiles(absoluteDirectory: string, maximumDepth: numb
  */
 function namesNothingButProse(token: string): boolean {
 	if (!WHITESPACE_PATTERN.test(token)) return false;
-	if (token.startsWith("/") || token.startsWith("~")) return false;
+	const posix = toPosixPath(token);
+	if (isRootedPath(posix) || posix.startsWith("~")) return false;
 
-	return !RELATIVE_PATH_ANCHORS.some((anchor) => token.startsWith(anchor));
+	return !RELATIVE_PATH_ANCHORS.some((anchor) => posix.startsWith(anchor));
 }
 
 export function resolveTokenPaths(

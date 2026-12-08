@@ -3,6 +3,8 @@ export const POLICY_KEYS: Record<string, readonly string[]> = {
 		"$schema",
 		"enabled",
 		"mode",
+		"askTimeoutMs",
+		"outputGate",
 		"network",
 		"filesystem",
 		"mcp",
@@ -35,7 +37,7 @@ export const POLICY_KEYS: Record<string, readonly string[]> = {
 	"filesystem.outsideProject": ["read", "allowRead"],
 	mcp: ["allowTools", "allowPrefixes", "askTools", "trustAnnotations", "allowSimpleUpdates", "askThreshold"],
 	subagent: ["network"],
-	commands: ["ask"],
+	commands: ["allow", "ask", "deny"],
 	overrides: ["allowRead", "allowWrite", "allowDomains"],
 };
 

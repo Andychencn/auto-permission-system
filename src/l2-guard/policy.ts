@@ -25,10 +25,16 @@ import type { McpPolicy } from "#detect/index.ts";
 import { projectTrusted } from "#shared/policy-trust.ts";
 import { GUARD_NAME } from "#shared/messages.ts";
 
+export type OutputGateMode = "off" | "ask" | "redact" | "withhold";
+
 export interface Policy {
 	enabled: boolean;
 	/** `default` = rules only; `advanced-secure` adds secret/credential detection (ADR-018). */
 	mode?: PermissionMode;
+	/** Optional prompt timeout override (0 disables timeout for RPC hosts). */
+	askTimeoutMs?: number;
+	/** Optional Layer 3 output gate mode independent of `mode`. */
+	outputGate?: OutputGateMode;
 	network: { allowedDomains: string[]; deniedDomains: string[]; strictAllowlist?: boolean };
 	filesystem: {
 		denyRead: string[];
@@ -51,6 +57,11 @@ export interface Policy {
 		outsideProject?: { read?: ReadPosture; allowRead?: string[] };
 	};
 	mcp?: McpPolicy;
+	commands?: {
+		allow?: string[];
+		ask?: string[];
+		deny?: string[];
+	};
 	/**
 	 * Additive project-local overrides written by the "always for this cwd"
 	 * branch of the ask-tier prompt. Never written from a global config.

@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { ExtensionContext, ToolResultEvent, ToolResultEventResult } from "@earendil-works/pi-coding-agent";
-import { filterGrepOutput } from "#core/index.ts";
+import { filterGrepOutput, isRootedPath } from "#core/index.ts";
 import { redactText } from "#detect/index.ts";
 import { collectExposure } from "./exposure.ts";
 import { askExposure, ExposureChoice, formatTimeoutNote, withheldNotice } from "#ui/ask-flow.ts";
@@ -61,7 +61,7 @@ export function filterGrepToolResult(
 		}
 
 		const filterResult = filterGrepOutput(contentBlock.text, (printed) => {
-			const targetPath = isAbsolute(printed) ? printed : join(searchRoot, printed);
+			const targetPath = isAbsolute(printed) || isRootedPath(printed) ? printed : join(searchRoot, printed);
 
 			return (
 				isDeniedRead(targetPath, context.cwd, policy) !== null || isAskRead(targetPath, context.cwd, policy) !== null
@@ -135,8 +135,46 @@ export async function gateSensitiveToolOutput(
 	context: ExtensionContext,
 	policy: Policy,
 ): Promise<ToolResultEventResult | undefined> {
-	if (policy.mode !== "advanced-secure") {
+	const outputGate = policy.outputGate ?? (policy.mode === "advanced-secure" ? "ask" : "off");
+	if (outputGate === "off") {
 		return undefined;
+	}
+
+	const rawInput = (event.input ?? {}) as Record<string, unknown>;
+	const subject = resolveOutputSubject(rawInput, event.toolName);
+
+	if (outputGate === "redact") {
+		let totalRedactions = 0;
+		const redactedBlocks = event.content.map((block) => {
+			if (block.type !== "text" || typeof block.text !== "string" || !block.text) {
+				return block;
+			}
+			const result = redactText(block.text);
+			if (result.redactions > 0) {
+				totalRedactions += result.redactions;
+				return {
+					...block,
+					text: result.text.replaceAll("***REDACTED***", "[REDACTED]"),
+				};
+			}
+			return block;
+		});
+
+		if (totalRedactions === 0) {
+			return undefined;
+		}
+
+		audit({
+			layer: 2,
+			tool: event.toolName,
+			subject,
+			decision: "redacted",
+			redactions: totalRedactions,
+			note: "output-gate-redact",
+			cwd: context.cwd,
+		});
+
+		return { content: redactedBlocks as ToolResultEventResult["content"] };
 	}
 
 	const programId = event.toolCallId ? programIdByCallId.get(event.toolCallId) : undefined;
@@ -154,13 +192,23 @@ export async function gateSensitiveToolOutput(
 		return undefined;
 	}
 
-	const rawInput = (event.input ?? {}) as Record<string, unknown>;
-	const subject = resolveOutputSubject(rawInput, event.toolName);
-
 	const { types, hits } = collectExposure(event.content, subject, { flagNonText: event.toolName !== "read" });
 
 	if (!types.length) {
 		return undefined;
+	}
+
+	if (outputGate === "withhold") {
+		audit({
+			layer: 2,
+			tool: event.toolName,
+			subject,
+			decision: "no",
+			note: "output-gate-withhold",
+			findings: types,
+			cwd: context.cwd,
+		});
+		return { content: [{ type: "text" as const, text: withheldNotice(subject) }] };
 	}
 
 	const findings = types;

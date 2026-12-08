@@ -49,13 +49,24 @@ export function evaluateMcpCall(input: McpGateInput): McpGateResult {
 		summary,
 	});
 
-	if (policy.askTools?.includes(toolName)) {
+	const matchesToolEntry = (entry: string): boolean => {
+		const loweredEntry = entry.toLowerCase();
+		if (loweredEntry.endsWith("*")) return lowered.startsWith(loweredEntry.slice(0, -1));
+		return lowered === loweredEntry;
+	};
+	const matchesPrefixEntry = (prefix: string): boolean => {
+		const loweredPrefix = prefix.toLowerCase();
+		const normalized = loweredPrefix.endsWith("*") ? loweredPrefix.slice(0, -1) : loweredPrefix;
+		return lowered.startsWith(normalized);
+	};
+
+	if (policy.askTools?.some(matchesToolEntry)) {
 		return baseResult("ask", "unknown", 100, "POLICY_ASK", [], `${toolName} is explicitly ask-listed by policy`);
 	}
 
 	if (
-		policy.allowTools?.includes(toolName) ||
-		policy.allowPrefixes?.some((prefix) => lowered.startsWith(prefix.toLowerCase()))
+		policy.allowTools?.some(matchesToolEntry) ||
+		policy.allowPrefixes?.some(matchesPrefixEntry)
 	) {
 		return baseResult("allow", "unknown", 0, "POLICY_ALLOW", [], `${toolName} is explicitly allowed by policy`);
 	}

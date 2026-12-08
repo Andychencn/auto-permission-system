@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { normalizeUserPath } from "#core/policy/user-path.ts";
+import { normalizeUserPath, toPosixPath } from "#core/policy/user-path.ts";
 
 export function canonicalize(targetPath: string, workingDirectory: string): string {
 	const absolutePath = resolve(workingDirectory, normalizeUserPath(targetPath));
@@ -10,7 +10,7 @@ export function canonicalize(targetPath: string, workingDirectory: string): stri
 
 	while (true) {
 		try {
-			const resolvedPath = realpathSync(currentPath);
+			const resolvedPath = toPosixPath(realpathSync(currentPath));
 
 			if (unresolvableSuffixComponents.length === 0) {
 				return resolvedPath;
@@ -19,12 +19,13 @@ export function canonicalize(targetPath: string, workingDirectory: string): stri
 			const reversedSuffix = unresolvableSuffixComponents.reduceRight(
 				(combinedPath, component) => `${combinedPath}/${component}`,
 			);
-			return `${resolvedPath}/${reversedSuffix}`;
+			const base = resolvedPath.endsWith("/") ? resolvedPath.slice(0, -1) : resolvedPath;
+			return `${base}/${reversedSuffix}`;
 		} catch {
 			const parentDirectory = dirname(currentPath);
 
 			if (parentDirectory === currentPath) {
-				return absolutePath;
+				return toPosixPath(absolutePath);
 			}
 
 			unresolvableSuffixComponents.push(basename(currentPath));

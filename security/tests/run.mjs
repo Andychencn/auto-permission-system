@@ -6,11 +6,11 @@
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
-const loader = join(here, "ts-loader.mjs");
+const loader = pathToFileURL(join(here, "ts-loader.mjs")).href;
 
 const files = ["unit", "contract"]
 	.flatMap((dir) => readdirSync(join(here, dir)).filter((f) => f.endsWith(".mjs")).map((f) => join(dir, f)))

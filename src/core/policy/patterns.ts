@@ -6,7 +6,7 @@
  * sandboxed command's output.
  */
 
-import { normalizeUserPath } from "./user-path.ts";
+import { isRootedPath, normalizeUserPath, toPosixPath } from "./user-path.ts";
 
 /**
  * Filesystem-refusal evidence in a sandboxed command's output. Linux
@@ -128,12 +128,14 @@ export function attributeLoopbackFailure(ctx: LoopbackAttributionContext): Loopb
 
 /** A shell-name/empty token is not a path; everything else resolves against cwd unless absolute. */
 function toAbsolutePath(rawToken: string, cwd: string, home: string): string | undefined {
-	let token = rawToken.trim().replace(/[.,;:]+$/, "");
+	let token = toPosixPath(rawToken.trim().replace(/[.,;:]+$/, ""));
 	if (!token || /^(bash|sh|zsh|EROFS)$/i.test(token)) return undefined;
 	token = token.replace(/\/EROFS$/i, "");
 	if (!token) return undefined;
-	if (token === "~" || token.startsWith("~/")) token = home + token.slice(1);
-	const absolute = token.startsWith("/") ? token : `${cwd.replace(/\/+$/, "")}/${token}`;
+	const posixHome = toPosixPath(home);
+	const posixCwd = toPosixPath(cwd);
+	if (token === "~" || token.startsWith("~/")) token = posixHome + token.slice(1);
+	const absolute = isRootedPath(token) ? token : `${posixCwd.replace(/\/+$/, "")}/${token}`;
 	return normalizeAbs(absolute);
 }
 
@@ -164,10 +166,11 @@ function stripErrnoLeadIn(text: string): string {
  */
 function looksLikePath(token: string): boolean {
 	if (!token) return false;
-	if (/\s/.test(token)) return token.includes("/");
-	if (token.startsWith("/") || token.startsWith("~")) return true;
-	if (token.startsWith(".")) return true;
-	return token.includes("/") || token.includes(".");
+	const posix = token.replace(/\\/g, "/");
+	if (/\s/.test(posix)) return posix.includes("/");
+	if (isRootedPath(posix) || posix.startsWith("~")) return true;
+	if (posix.startsWith(".")) return true;
+	return posix.includes("/") || posix.includes(".");
 }
 
 /**
@@ -202,13 +205,17 @@ export function extractBlockedPath(output: string, cwd: string, home: string): s
 
 /** Collapse `.` and `..` segments to a canonical absolute path (no filesystem access). */
 export function normalizeAbs(path: string): string {
+	const posix = toPosixPath(path);
+	const driveMatch = /^([A-Za-z]:)(?:\/(.*))?$/.exec(posix);
+	const prefix = driveMatch ? driveMatch[1].toUpperCase() : "";
+	const rest = driveMatch ? (driveMatch[2] ?? "") : posix;
 	const parts: string[] = [];
-	for (const part of path.split("/")) {
+	for (const part of rest.split("/")) {
 		if (!part || part === ".") continue;
 		if (part === "..") parts.pop();
 		else parts.push(part);
 	}
-	return `/${parts.join("/")}`;
+	return prefix ? `${prefix}/${parts.join("/")}` : `/${parts.join("/")}`;
 }
 
 const PROTECTED_HOME_FOLDERS = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".pi", ".config"];
@@ -268,7 +275,7 @@ export function isSessionFolderGrant(directory: string, home: string): boolean {
  * same semantics as Layer 2: `/…` and `~/…` are full-path prefixes or globs,
  * `.` is the project root, anything else matches the basename (glob allowed).
  */
-const CASE_INSENSITIVE_PLATFORM = process.platform === "darwin";
+const CASE_INSENSITIVE_PLATFORM = process.platform === "darwin" || process.platform === "win32";
 
 function compileGlob(source: string, caseInsensitive: boolean): RegExp {
 	const body = source
@@ -284,31 +291,58 @@ export function matchesGlob(text: string, pattern: string, caseInsensitive = fal
 	return compileGlob(pattern, caseInsensitive).test(text);
 }
 
+function sameOrChildPath(absPath: string, prefix: string): boolean {
+	const a = CASE_INSENSITIVE_PLATFORM ? absPath.toLowerCase() : absPath;
+	const p = CASE_INSENSITIVE_PLATFORM ? prefix.toLowerCase() : prefix;
+	const trimmedPrefix = p.length > 1 && !/^[a-z]:\/$/.test(p) ? p.replace(/\/+$/, "") : p;
+	if (a === trimmedPrefix) return true;
+	const sep = trimmedPrefix.endsWith("/") ? "" : "/";
+	return a.startsWith(`${trimmedPrefix}${sep}`);
+}
+
 /**
  * One pattern matcher for both layers: `~`, `@` and `file://` spellings, an
- * absolute prefix, and a basename or glob. The `.` case is the caller's, because
- * Layer 1 matches the cwd it was handed and Layer 2 matches the resolved one.
+ * absolute prefix, relative multi-segment globs, and a basename or glob.
  */
 export function matchExpandedPattern(absPath: string, pattern: string, home: string): boolean {
+	const normalizedAbs = toPosixPath(absPath);
 	const expandedPattern = normalizeUserPath(pattern, home);
 
-	if (expandedPattern.startsWith("/")) {
-		if (expandedPattern.includes("*")) return matchesGlob(absPath, expandedPattern, CASE_INSENSITIVE_PLATFORM);
-		return absPath === expandedPattern || absPath.startsWith(`${expandedPattern}/`);
+	if (expandedPattern === "*" || expandedPattern === "**") return true;
+
+	if (isRootedPath(expandedPattern)) {
+		if (expandedPattern.includes("*")) {
+			return (
+				matchesGlob(normalizedAbs, expandedPattern, CASE_INSENSITIVE_PLATFORM) ||
+				(!expandedPattern.endsWith("/**") &&
+					matchesGlob(normalizedAbs, `${expandedPattern}/**`, CASE_INSENSITIVE_PLATFORM))
+			);
+		}
+		return sameOrChildPath(normalizedAbs, expandedPattern);
 	}
 
-	const basename = absPath.slice(absPath.lastIndexOf("/") + 1);
+	if (expandedPattern.includes("/")) {
+		const anchored = expandedPattern.startsWith("**/") ? expandedPattern : `**/${expandedPattern}`;
+		return (
+			matchesGlob(normalizedAbs, anchored, CASE_INSENSITIVE_PLATFORM) ||
+			(!anchored.endsWith("/**") && matchesGlob(normalizedAbs, `${anchored}/**`, CASE_INSENSITIVE_PLATFORM))
+		);
+	}
+
+	const basename = normalizedAbs.slice(normalizedAbs.lastIndexOf("/") + 1);
 	if (expandedPattern.includes("*")) return matchesGlob(basename, expandedPattern, true);
 
 	return basename.toLowerCase() === expandedPattern.toLowerCase();
 }
 
 export function matchesPolicyPattern(absPath: string, pattern: string, cwd: string, home: string): boolean {
+	const normalizedAbs = toPosixPath(absPath);
+	const normalizedCwd = toPosixPath(cwd);
 	const expandedPattern = normalizeUserPath(pattern, home);
 
-	if (expandedPattern === ".") return absPath === cwd || absPath.startsWith(`${cwd}/`);
+	if (expandedPattern === ".") return sameOrChildPath(normalizedAbs, normalizedCwd);
 
-	return matchExpandedPattern(absPath, expandedPattern, home);
+	return matchExpandedPattern(normalizedAbs, expandedPattern, home);
 }
 
 export function firstMatchingPattern(

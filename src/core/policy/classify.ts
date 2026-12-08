@@ -10,6 +10,7 @@ export type ReadPosture = (typeof ReadPosture)[keyof typeof ReadPosture];
 
 export interface FilesystemPolicy {
 	denyRead: readonly string[];
+	modelDenyRead?: readonly string[];
 	allowWrite: readonly string[];
 	denyWrite: readonly string[];
 	allowRead?: readonly string[];
@@ -32,7 +33,7 @@ export function outsideProjectReadDenied(
 		return false;
 	}
 
-	if (absolutePath === workingDirectory || absolutePath.startsWith(`${workingDirectory}/`)) {
+	if (matchesPolicyPattern(absolutePath, ".", workingDirectory, homeDirectory)) {
 		return false;
 	}
 

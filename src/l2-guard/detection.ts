@@ -24,7 +24,7 @@ export async function askDetectionConfirmation(
 	kind: "read" | "tool",
 	subject: string,
 	reason: string,
-	details?: { toolCallId?: string; extraBlock?: string },
+	details?: { toolCallId?: string; extraBlock?: string; timeoutMs?: number; rpcMeta?: Record<string, unknown> },
 ): Promise<{ block: true; reason: string } | null> {
 	const grantKey = `${kind}:${subject}`;
 
@@ -62,7 +62,13 @@ export async function askDetectionConfirmation(
 		context,
 		dialogHeader,
 		{ fields },
-		{ session: true, remember: false, icon: kind === "read" ? "cred" : "warn" },
+		{
+			session: true,
+			remember: false,
+			icon: kind === "read" ? "cred" : "warn",
+			timeoutMs: details?.timeoutMs,
+			rpcMeta: details?.rpcMeta,
+		},
 	);
 
 	if (choice === "once") {
@@ -130,6 +136,29 @@ export async function askDetectionConfirmation(
 	return { block: true, reason: createDetectionBlockMessage(kind, reason) };
 }
 
+function compactRpcMetaInput(input: Record<string, unknown>): Record<string, unknown> {
+	const result: Record<string, unknown> = {};
+	let used = 0;
+	for (const [key, value] of Object.entries(input)) {
+		if (used >= 1536) break;
+		if (typeof value === "string") {
+			const clipped = value.length > 512 ? value.slice(0, 512) : value;
+			result[key] = clipped;
+			used += key.length + clipped.length;
+		} else if (typeof value === "number" || typeof value === "boolean" || value === null) {
+			result[key] = value;
+			used += key.length + 16;
+		} else {
+			const serialized = JSON.stringify(value);
+			if (serialized && serialized.length <= 512) {
+				result[key] = value;
+				used += key.length + serialized.length;
+			}
+		}
+	}
+	return result;
+}
+
 export async function detectMcpAsk(
 	pi: ExtensionAPI,
 	toolName: string,
@@ -137,6 +166,7 @@ export async function detectMcpAsk(
 	context: UICtx,
 	mcpPolicy?: McpPolicy,
 	toolCallId?: string,
+	timeoutMs?: number,
 ): Promise<{ block: true; reason: string } | null> {
 	const toolInfo = pi.getAllTools().find((registeredTool) => registeredTool.name === toolName);
 
@@ -175,5 +205,16 @@ export async function detectMcpAsk(
 		}
 	}
 
-	return askDetectionConfirmation(context, "tool", toolName, evaluation.summary, { toolCallId, extraBlock });
+	return askDetectionConfirmation(context, "tool", toolName, evaluation.summary, {
+		toolCallId,
+		extraBlock,
+		timeoutMs,
+		rpcMeta: {
+			kind: "mcp",
+			tool: toolName,
+			subject: toolName,
+			reason: evaluation.summary,
+			input: compactRpcMetaInput(input),
+		},
+	});
 }

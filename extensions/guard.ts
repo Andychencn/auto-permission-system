@@ -1,7 +1,18 @@
 import { statSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isToolCallEventType, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { policyFileError, isProjectFileDeclined, ReadExposure } from "#core/index.ts";
+import {
+	createBashToolDefinition,
+	createPowerShellToolDefinition,
+	isToolCallEventType,
+	getAgentDir,
+} from "@earendil-works/pi-coding-agent";
+import {
+	evaluateShellCommand,
+	isProjectFileDeclined,
+	policyFileError,
+	ReadExposure,
+	stripSensitiveShellEnv,
+} from "#core/index.ts";
 import { classifyFilename } from "#detect/index.ts";
 import {
 	loadPolicy,
@@ -10,7 +21,7 @@ import {
 	untrustedProjectChanges,
 	TRUST_STORE,
 } from "#l2-guard/policy.ts";
-import { canonicalize } from "#l2-guard/matching.ts";
+import { canonicalize, getAbsoluteDenyPatterns } from "#l2-guard/matching.ts";
 import { audit } from "#shared/audit.ts";
 import { clearSessionGrants, type UICtx } from "#l2-guard/prompts.ts";
 import { clearProgramOutputSessionGrants } from "#l2-guard/program-grants.ts";
@@ -20,7 +31,15 @@ import { clearGateNotes } from "#shared/gate-notes.ts";
 import { subagentNetworkBlock } from "#l2-guard/subagent.ts";
 import { onYolo, yoloFromFlags } from "#shared/yolo.ts";
 import { askDetectionConfirmation, clearDetectionGrants, detectMcpAsk } from "#l2-guard/detection.ts";
-import { checkNetworkAccess, checkReadAccess, checkWriteAccess, extractUrlsFromInput } from "#l2-guard/tool-gates.ts";
+import {
+	checkNetworkAccess,
+	checkReadAccess,
+	checkWriteAccess,
+	extractUrlsFromInput,
+	resolveAskTimeoutMs,
+} from "#l2-guard/tool-gates.ts";
+import { askMain, MainChoice } from "#ui/ask-flow.ts";
+import { promptField } from "#ui/prompt-spec.ts";
 import {
 	clearAllowNotices,
 	clearProgramIds,
@@ -57,6 +76,46 @@ export default function (pi: ExtensionAPI) {
 	let isPolicyEnabled = false;
 	let isRuntimeYolo = false;
 	let currentWorkingDirectory = process.cwd();
+	let shellToolsWrapped = false;
+
+	const wrapShellToolsIfActive = (cwd: string): void => {
+		if (shellToolsWrapped || typeof pi.registerTool !== "function") return;
+		const activeTools = typeof pi.getActiveTools === "function" ? pi.getActiveTools() : null;
+		const spawnHook = (spawnContext: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => ({
+			...spawnContext,
+			cwd: currentWorkingDirectory || spawnContext.cwd,
+			env: stripSensitiveShellEnv(spawnContext.env),
+		});
+		let registeredAny = false;
+		if (
+			typeof createBashToolDefinition === "function" &&
+			(activeTools === null || activeTools.includes("bash"))
+		) {
+			pi.registerTool(
+				createBashToolDefinition(cwd, {
+					exposeSessionEnvironment: false,
+					spawnHook,
+				}),
+			);
+			registeredAny = true;
+		}
+		if (
+			typeof createPowerShellToolDefinition === "function" &&
+			(activeTools === null || activeTools.includes("powershell"))
+		) {
+			pi.registerTool(
+				createPowerShellToolDefinition(cwd, {
+					exposeSessionEnvironment: false,
+					spawnHook,
+				}),
+			);
+			registeredAny = true;
+		}
+		if (registeredAny && activeTools !== null && typeof pi.setActiveTools === "function") {
+			pi.setActiveTools(activeTools);
+		}
+		shellToolsWrapped = true;
+	};
 
 	const updateActiveState = () => {
 		isGuardActive = isPolicyEnabled && !isRuntimeYolo;
@@ -140,6 +199,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, context) => {
 		currentWorkingDirectory = context.cwd;
 		isRuntimeYolo = yoloFromFlags(pi) || loadPolicy(currentWorkingDirectory).mode === "yolo";
+		wrapShellToolsIfActive(context.cwd);
 
 		try {
 			initializeSession(context);
@@ -200,7 +260,16 @@ export default function (pi: ExtensionAPI) {
 						"read",
 						canonicalPath,
 						classification.reasons[0] ?? "sensitive filename",
-						{ toolCallId: event.toolCallId },
+						{
+							toolCallId: event.toolCallId,
+							timeoutMs: resolveAskTimeoutMs(policy),
+							rpcMeta: {
+								kind: "file_read",
+								tool: "read",
+								subject: canonicalPath,
+								reason: classification.reasons[0] ?? "sensitive filename",
+							},
+						},
 					);
 
 					if (verdict) {
@@ -295,7 +364,70 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 
-		if (policy.mode === "advanced-secure" && event.toolName.startsWith("mcp__")) {
+		if (event.toolName === "bash" || event.toolName === "powershell") {
+			const commandText = typeof toolInput?.command === "string" ? toolInput.command : "";
+			const shellVerdict = evaluateShellCommand(commandText, context.cwd, policy, {
+				absoluteDenies: getAbsoluteDenyPatterns(),
+				resolvePath: (path) => canonicalize(path, context.cwd),
+			});
+
+			if (shellVerdict.decision === "block") {
+				audit({
+					layer: 2,
+					tool: event.toolName,
+					subject: commandText,
+					reason: shellVerdict.reason,
+					decision: "no",
+					note: shellVerdict.note,
+					cwd: context.cwd,
+				});
+				return { block: true, reason: shellVerdict.reason };
+			}
+
+			if (shellVerdict.decision === "ask") {
+				const uiContext = context as unknown as UICtx;
+				if (uiContext.hasUI === false) {
+					return { block: true, reason: `Command blocked by policy: ${shellVerdict.reason}.` };
+				}
+				const choice = await askMain(
+					uiContext,
+					`Let ${event.toolName} run this command?`,
+					{
+						fields: [
+							promptField("Command", commandText),
+							promptField("Why", shellVerdict.reason),
+						],
+					},
+					{
+						session: true,
+						remember: false,
+						icon: "warn",
+						timeoutMs: resolveAskTimeoutMs(policy),
+						rpcMeta: {
+							kind: "command",
+							tool: event.toolName,
+							subject: commandText,
+							command: commandText,
+							reason: shellVerdict.reason,
+						},
+					},
+				);
+				if (choice !== MainChoice.Once && choice !== MainChoice.Session) {
+					audit({
+						layer: 2,
+						tool: event.toolName,
+						subject: commandText,
+						reason: shellVerdict.reason,
+						decision: "no",
+						note: "shell-ask-denied",
+						cwd: context.cwd,
+					});
+					return { block: true, reason: `Command blocked by policy: ${shellVerdict.reason}.` };
+				}
+			}
+		}
+
+		if ((policy.mode === "advanced-secure" || policy.mcp !== undefined) && event.toolName.startsWith("mcp__")) {
 			const verdict = await detectMcpAsk(
 				pi,
 				event.toolName,
@@ -304,6 +436,7 @@ export default function (pi: ExtensionAPI) {
 				context as unknown as UICtx,
 				policy.mcp,
 				event.toolCallId,
+				resolveAskTimeoutMs(policy),
 			);
 
 			if (verdict) {

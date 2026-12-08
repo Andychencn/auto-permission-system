@@ -13,7 +13,7 @@ export { overlayPolicy } from "./policy/merge.ts";
 export { DEFAULT_MODE, MODE_ORDER, PermissionMode, modeLabel, normalizeMode } from "./policy/mode.ts";
 export { GrantScope, OverrideKind, addOverride, addProjectOverride } from "./policy/overrides.ts";
 export { globalPolicyPath, projectPolicyPath, trustStorePath } from "./policy/paths.ts";
-export { normalizeUserPath } from "./policy/user-path.ts";
+export { isRootedPath, normalizeUserPath, toPosixPath } from "./policy/user-path.ts";
 export {
 	binaryName,
 	commandHead,
@@ -50,6 +50,7 @@ export {
 	askReadCandidates,
 	askReadFindings,
 	commandMentionsPath,
+	deniedReadCandidates,
 	outsideProjectReadCandidates,
 	sandboxFilesystem,
 } from "./policy/fence.ts";
@@ -58,6 +59,12 @@ export { hasPatternOperand, readTargetTokens } from "./policy/operands.ts";
 export { findReadCandidates, parseFindQueries, parseFindQuery } from "./policy/find-query.ts";
 export type { FindQuery } from "./policy/find-query.ts";
 export { askWriteCandidates, deniedWriteCandidates } from "./policy/write-fence.ts";
+export {
+	SENSITIVE_SHELL_ENV_KEYS,
+	evaluateShellCommand,
+	stripSensitiveShellEnv,
+} from "./policy/shell-gate.ts";
+export type { ShellGateDecision, ShellPolicyView } from "./policy/shell-gate.ts";
 export { SubagentNetwork } from "./policy/subagent.ts";
 export { filterGrepOutput } from "./grep-filter.ts";
 export type { GrepFilterResult } from "./grep-filter.ts";

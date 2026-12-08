@@ -16,9 +16,40 @@ const WRITE_COMMANDS = new Set([
 	"chgrp",
 	"unzip",
 	"tee",
+	"set-content",
+	"sc",
+	"add-content",
+	"ac",
+	"out-file",
+	"remove-item",
+	"ri",
+	"del",
+	"erase",
+	"rd",
+	"new-item",
+	"ni",
+	"clear-content",
+	"clc",
+	"rename-item",
+	"rni",
 ]);
 
-const COPY_COMMANDS = new Set(["cp", "mv", "install", "ln", "rsync", "scp"]);
+const COPY_COMMANDS = new Set([
+	"cp",
+	"mv",
+	"install",
+	"ln",
+	"rsync",
+	"scp",
+	"copy-item",
+	"cpi",
+	"copy",
+	"move-item",
+	"mi",
+	"move",
+	"xcopy",
+	"robocopy",
+]);
 
 /**
  * Heads that take the program as an inline argument. `node -e "…"` writes with
@@ -29,6 +60,7 @@ const COPY_COMMANDS = new Set(["cp", "mv", "install", "ln", "rsync", "scp"]);
 const INLINE_CODE_HEADS = new Set([
 	"node",
 	"nodejs",
+	"tsx",
 	"deno",
 	"bun",
 	"python",
@@ -43,7 +75,7 @@ const INLINE_CODE_HEADS = new Set([
 	"pwsh",
 ]);
 
-const INLINE_CODE_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-c", "-r", "eval", "-Command"]);
+const INLINE_CODE_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-c", "-r", "eval", "-command"]);
 
 /** File-writing APIs. Reading one of these next to a path is what a reader is not. */
 const WRITE_API_PATTERN =
@@ -68,8 +100,8 @@ function isWriteTargetToken(token: string): boolean {
 }
 
 function isInlineCodeWrite(head: string, operands: readonly string[], segment: string): boolean {
-	if (!INLINE_CODE_HEADS.has(head)) return false;
-	if (!operands.some((operand) => INLINE_CODE_FLAGS.has(operand))) return false;
+	if (!INLINE_CODE_HEADS.has(head.toLowerCase())) return false;
+	if (!operands.some((operand) => INLINE_CODE_FLAGS.has(operand.toLowerCase()))) return false;
 
 	return WRITE_API_PATTERN.test(segment);
 }
@@ -91,6 +123,7 @@ function writePathCandidates(
 	for (const segment of commandSegments(command)) {
 		const tokens = shellTokens(segment);
 		const { head, headIndex } = commandHead(tokens);
+		const loweredHead = head.toLowerCase();
 		const operands = tokens.slice(headIndex + 1);
 		const pathOperands = operands.filter(isWriteTargetToken);
 
@@ -110,7 +143,7 @@ function writePathCandidates(
 			if (dataDestination) addPaths(dataDestination);
 		}
 
-		if (isInlineCodeWrite(head, operands, segment)) {
+		if (isInlineCodeWrite(loweredHead, operands, segment)) {
 			for (const operand of operands) {
 				for (const token of embeddedPathTokens(operand)) addPaths(token);
 			}
@@ -118,17 +151,17 @@ function writePathCandidates(
 			continue;
 		}
 
-		if (WRITE_COMMANDS.has(head)) {
+		if (WRITE_COMMANDS.has(loweredHead)) {
 			pathOperands.forEach(addPaths);
 			continue;
 		}
 
-		if (IN_PLACE_EDITORS.has(head) && operands.some((token) => IN_PLACE_FLAG.test(token))) {
+		if (IN_PLACE_EDITORS.has(loweredHead) && operands.some((token) => IN_PLACE_FLAG.test(token))) {
 			pathOperands.forEach(addPaths);
 			continue;
 		}
 
-		if (COPY_COMMANDS.has(head)) {
+		if (COPY_COMMANDS.has(loweredHead)) {
 			const destination = pathOperands.pop();
 
 			if (destination) addPaths(destination);

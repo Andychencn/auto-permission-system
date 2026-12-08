@@ -7,22 +7,49 @@ const AT_PREFIX = "@";
 const FILE_URL_PREFIX = "file://";
 const HOME = "~";
 const HOME_PREFIX = "~/";
+const WINDOWS_DRIVE_RE = /^([A-Za-z]):(\/|$)/;
+
+/** Normalize path separators to POSIX forward slashes and uppercase Windows drive letters. */
+export function toPosixPath(rawPath: string): string {
+	let posix = rawPath.replace(/\\/g, "/");
+	const drive = WINDOWS_DRIVE_RE.exec(posix);
+	if (drive) {
+		posix = `${drive[1].toUpperCase()}:${posix.slice(2)}`;
+	}
+	if (posix.length > 1 && !/^[A-Za-z]:\/$/.test(posix)) {
+		posix = posix.replace(/\/+$/, "");
+	}
+	return posix;
+}
+
+/** True for POSIX `/...` and Windows `C:/...` absolute paths (after separator normalization). */
+export function isRootedPath(rawPath: string): boolean {
+	const posix = rawPath.replace(/\\/g, "/");
+	return posix.startsWith("/") || /^[A-Za-z]:\//.test(posix);
+}
 
 export function normalizeUserPath(rawPath: string, homeDirectory = homedir()): string {
 	const foldedPath = rawPath.replace(UNICODE_SPACES, " ");
 	const unanchoredPath = foldedPath.startsWith(AT_PREFIX) ? foldedPath.slice(AT_PREFIX.length) : foldedPath;
+	const posixHome = toPosixPath(homeDirectory);
 
 	if (unanchoredPath.startsWith(FILE_URL_PREFIX)) {
 		try {
-			return fileURLToPath(unanchoredPath);
+			return toPosixPath(fileURLToPath(unanchoredPath));
 		} catch {
-			return unanchoredPath;
+			const stripped = unanchoredPath.slice(FILE_URL_PREFIX.length).replace(/\\/g, "/");
+			const winMatch = /^\/?([A-Za-z]:\/.*)$/.exec(stripped);
+			if (winMatch) return toPosixPath(winMatch[1]);
+			if (stripped.startsWith("/")) return toPosixPath(stripped);
+			return toPosixPath(unanchoredPath);
 		}
 	}
 
-	if (unanchoredPath === HOME) return homeDirectory;
+	const posix = toPosixPath(unanchoredPath);
 
-	if (unanchoredPath.startsWith(HOME_PREFIX)) return join(homeDirectory, unanchoredPath.slice(HOME_PREFIX.length));
+	if (posix === HOME) return posixHome;
 
-	return unanchoredPath;
+	if (posix.startsWith(HOME_PREFIX)) return toPosixPath(join(homeDirectory, posix.slice(HOME_PREFIX.length)));
+
+	return posix;
 }

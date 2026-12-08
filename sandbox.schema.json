@@ -10,6 +10,8 @@
     "$schema": { "type": "string" },
     "enabled": { "type": "boolean", "description": "false turns the layers off." },
     "mode": { "enum": ["yolo", "default", "advanced-secure"] },
+    "askTimeoutMs": { "type": "number", "minimum": 0 },
+    "outputGate": { "enum": ["off", "ask", "redact", "withhold"] },
     "network": {
       "type": "object",
       "additionalProperties": false,
@@ -71,7 +73,11 @@
       "type": "object",
       "additionalProperties": false,
       "patternProperties": { "^_": {} },
-      "properties": { "ask": { "type": "array", "items": { "type": "string" } } }
+      "properties": {
+        "allow": { "type": "array", "items": { "type": "string" } },
+        "ask": { "type": "array", "items": { "type": "string" } },
+        "deny": { "type": "array", "items": { "type": "string" } }
+      }
     },
     "overrides": {
       "type": "object",

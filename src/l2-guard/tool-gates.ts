@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ReadExposure } from "#core/index.ts";
+import { isRootedPath, ReadExposure } from "#core/index.ts";
 import {
 	canonicalize,
 	expandHome,
@@ -28,6 +28,16 @@ import type { Policy } from "./policy.ts";
  * never asks for it — the denyRead tier and the outside-project boundary still
  * apply, and its grep hits are filtered per file (ADR-049, ADR-050).
  */
+export function resolveAskTimeoutMs(policy?: Policy): number | undefined {
+	if (typeof policy?.askTimeoutMs === "number" && Number.isFinite(policy.askTimeoutMs) && policy.askTimeoutMs >= 0) {
+		return policy.askTimeoutMs;
+	}
+	if (process.env.APS_ASK_TIMEOUT_MS === "0") {
+		return 0;
+	}
+	return undefined;
+}
+
 export async function checkReadAccess(
 	rawPath: string,
 	toolName: string,
@@ -92,7 +102,7 @@ export async function checkReadAccess(
 	}
 
 	const expandedPath = expandHome(rawPath);
-	const spelledPath = isAbsolute(expandedPath) ? expandedPath : resolve(context.cwd, expandedPath);
+	const spelledPath = isAbsolute(expandedPath) || isRootedPath(expandedPath) ? expandedPath : resolve(context.cwd, expandedPath);
 
 	const result = await askOrBlock(
 		/* SAFETY: pi's ctx carries cwd/UI at runtime; local UICtx names the members used. */
@@ -108,6 +118,13 @@ export async function checkReadAccess(
 			outside: isOutsideProject,
 			spelled: spelledPath,
 			credentialOnly: isAskReadHit,
+			timeoutMs: resolveAskTimeoutMs(policy),
+			rpcMeta: {
+				kind: "file_read",
+				tool: toolName,
+				subject: canonicalPath,
+				reason: denialReason,
+			},
 		},
 		isAbsoluteDeny(canonicalPath, context.cwd),
 	);
@@ -156,6 +173,13 @@ export async function checkWriteAccess(
 			reason: denialReason,
 			overrideKind: "allowWrite",
 			overrideValue: canonicalPath,
+			timeoutMs: resolveAskTimeoutMs(policy),
+			rpcMeta: {
+				kind: "file_write",
+				tool: toolName,
+				subject: canonicalPath,
+				reason: denialReason,
+			},
 		},
 		isAbsoluteDeny(canonicalPath, context.cwd),
 	);
@@ -229,6 +253,14 @@ export async function checkNetworkAccess(
 				reason: allowedReason,
 				overrideKind: "allowDomains",
 				overrideValue: targetHostname,
+				timeoutMs: resolveAskTimeoutMs(policy),
+				rpcMeta: {
+					kind: "network",
+					tool: toolName,
+					subject: targetUrl,
+					host: targetHostname,
+					reason: allowedReason,
+				},
 			},
 			null,
 			(kind, value) => {

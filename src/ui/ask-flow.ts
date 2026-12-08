@@ -144,6 +144,7 @@ export interface AskSelectOptions {
 	note?: string | null;
 	fields?: readonly PromptField[];
 	findings?: readonly PromptFinding[];
+	rpcMeta?: Record<string, unknown>;
 }
 
 export async function askSelect(
@@ -176,6 +177,7 @@ export async function askSelect(
 						note,
 						fields: opts.fields,
 						findings: opts.findings,
+						rpcMeta: opts.rpcMeta,
 					});
 
 		lastSelectExpired = outcome.expired;
@@ -247,6 +249,7 @@ async function askWithSelect(
 		note: string | null;
 		fields?: readonly PromptField[];
 		findings?: readonly PromptFinding[];
+		rpcMeta?: Record<string, unknown>;
 	},
 ): Promise<{ picked: string | undefined; expired: boolean }> {
 	let boundedTitle = buildFallbackTitle(title, opts.fields, opts.findings);
@@ -268,7 +271,10 @@ async function askWithSelect(
 		boundedTitle = `${header}\n${preview}\n\n[... ${lines.length - MAX_FALLBACK_LINES} more lines truncated]`;
 	}
 
-	const selectTitle = opts.footer ? `${boundedTitle}\n\n${opts.footer}` : boundedTitle;
+	let selectTitle = opts.footer ? `${boundedTitle}\n\n${opts.footer}` : boundedTitle;
+	if (ctx.mode === "rpc" && opts.rpcMeta) {
+		selectTitle = `${selectTitle}\n[aps-meta] ${JSON.stringify(opts.rpcMeta)}`;
+	}
 	const optionLabels = options.map((option) => option.fallbackLabel ?? option.value);
 
 	const mapPick = (pickedLabel: string | undefined): string | undefined => {
@@ -377,6 +383,8 @@ export type MainOpts = {
 	icon?: IconKey;
 
 	timeoutMs?: number;
+
+	rpcMeta?: Record<string, unknown>;
 };
 
 export async function askMain(
@@ -415,6 +423,7 @@ export async function askMain(
 		footer,
 		fields: content.fields,
 		findings: content.findings,
+		rpcMeta: opts.rpcMeta,
 	});
 
 	if (expired) {

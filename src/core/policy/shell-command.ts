@@ -17,8 +17,8 @@ const WRAPPER_POSITIONAL_PATTERN = /^\d+(?:\.\d+)?[smhd]?$/;
 
 const MAXIMUM_NESTING_DEPTH = 3;
 
-const SHELL_COMMANDS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "busybox"]);
-const COMMAND_STRING_FLAGS = new Set(["-c", "-lc", "-ic", "-xc", "--command", "-Command"]);
+const SHELL_COMMANDS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "busybox", "powershell", "pwsh", "cmd"]);
+const COMMAND_STRING_FLAGS = new Set(["-c", "-lc", "-ic", "-xc", "--command", "-command", "/c"]);
 const COMMAND_WRAPPERS = new Set([
 	"sudo",
 	"doas",
@@ -54,7 +54,8 @@ const WRAPPER_FLAGS_WITH_VALUE = new Set([
 ]);
 
 export function binaryName(token: string): string {
-	return token.split("/").pop() ?? token;
+	const raw = token.replace(/\\/g, "/").split("/").pop() ?? token;
+	return raw.replace(/\.(?:exe|cmd|bat|ps1)$/i, "");
 }
 
 /** The program a command line runs, after wrappers and env assignments, for display. */
@@ -67,7 +68,7 @@ export function commandNameOf(command: string | undefined): string | null {
 }
 
 export function isShellCommand(binary: string): boolean {
-	return SHELL_COMMANDS.has(binary);
+	return SHELL_COMMANDS.has(binary.toLowerCase());
 }
 
 function heredocDelimiters(line: string): string[] {
@@ -286,7 +287,9 @@ function nestedCommands(segment: string): string[] {
 	const { head, headIndex } = commandHead(tokens);
 
 	if (isShellCommand(head)) {
-		const flagIndex = tokens.findIndex((token, index) => index > headIndex && COMMAND_STRING_FLAGS.has(token));
+		const flagIndex = tokens.findIndex(
+			(token, index) => index > headIndex && COMMAND_STRING_FLAGS.has(token.toLowerCase()),
+		);
 		const innerCommand = flagIndex >= 0 ? tokens[flagIndex + 1] : undefined;
 
 		if (innerCommand) nested.push(innerCommand);
