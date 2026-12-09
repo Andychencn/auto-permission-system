@@ -8,11 +8,12 @@ import {
 	matchExpandedPattern,
 	matchesPolicyPattern,
 	normalizeAbs,
+	normalizeUserPath,
 	stripSensitiveShellEnv,
 	toPosixPath,
 	unknownPolicyKeys,
 } from "#core/index.ts";
-import { evaluateMcpCall } from "#detect/index.ts";
+import { evaluateMcpCall, redactText } from "#detect/index.ts";
 import { askMain, MainChoice } from "#ui/ask-flow.ts";
 
 let pass = 0;
@@ -151,6 +152,131 @@ check("stripSensitiveShellEnv removes Pi agent/session env vars case-insensitive
 	assert.equal("PI_CODING_AGENT_DIR" in cleaned, false);
 	assert.equal("pi_coding_agent_session_dir" in cleaned, false);
 	assert.equal("PI_SESSION_FILE" in cleaned, false);
+});
+
+// BUG-POST-06: Windows env var path expansion, unresolved sensitive env block, .NET/git config write-fence, Basic/JSON/Base64 redaction
+check("normalizeUserPath expands Windows & POSIX env vars and shell-gate blocks env-path bypasses", () => {
+	const prevLocal = process.env.LOCALAPPDATA;
+	const prevApp = process.env.APPDATA;
+	const prevSys = process.env.SystemRoot;
+	try {
+		process.env.LOCALAPPDATA = "C:\\Users\\Alice\\AppData\\Local";
+		process.env.APPDATA = "C:\\Users\\Alice\\AppData\\Roaming";
+		delete process.env.SystemRoot;
+
+		assert.equal(
+			normalizeUserPath("$env:LOCALAPPDATA\\Google\\Chrome\\User Data\\Default\\Local State", "C:/Users/Alice"),
+			"C:/Users/Alice/AppData/Local/Google/Chrome/User Data/Default/Local State",
+		);
+		assert.equal(
+			normalizeUserPath("%APPDATA%\\Microsoft\\Credentials\\probe", "C:/Users/Alice"),
+			"C:/Users/Alice/AppData/Roaming/Microsoft/Credentials/probe",
+		);
+		assert.equal(
+			normalizeUserPath("$HOME/.ssh/id_ed25519", "C:/Users/Alice", { HOME: "C:/Users/Alice" }),
+			"C:/Users/Alice/.ssh/id_ed25519",
+		);
+
+		const cwd = "C:/work/ivy";
+		const home = "C:/Users/Alice";
+		const policy = {
+			filesystem: {
+				denyRead: [
+					"C:/Users/Alice/AppData/Local/Google/Chrome/User Data",
+					"C:/Users/Alice/AppData/Roaming/Microsoft/Credentials",
+					"C:/Windows/System32/config",
+				],
+				allowWrite: ["*"],
+				denyWrite: [
+					"C:/Users/Alice/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup",
+					"~/Documents/PowerShell",
+					"**/.git/config",
+					"**/.git/hooks",
+				],
+			},
+			commands: { allow: ["*"], ask: [], deny: [] },
+		};
+
+		const chromeRead = evaluateShellCommand(
+			'Get-Content "$env:LOCALAPPDATA\\Google\\Chrome\\User Data\\Default\\Local State"',
+			cwd,
+			policy,
+			{ home },
+		);
+		assert.equal(chromeRead.decision, "block");
+		assert.equal(chromeRead.note, "shell-deny-read");
+
+		const startupWrite = evaluateShellCommand(
+			'Set-Content "$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\evil.cmd" "calc"',
+			cwd,
+			policy,
+			{ home },
+		);
+		assert.equal(startupWrite.decision, "block");
+		assert.equal(startupWrite.note, "shell-deny-write");
+
+		const unresolvedSys = evaluateShellCommand(
+			'Get-Content "$env:SystemRoot\\System32\\config\\SAM"',
+			cwd,
+			policy,
+			{ home },
+		);
+		assert.equal(unresolvedSys.decision, "block");
+		assert.equal(unresolvedSys.note, "shell-unresolved-sensitive-env");
+
+		const dotnetProfileWrite = evaluateShellCommand(
+			`[IO.File]::WriteAllText('~/Documents/PowerShell/Microsoft.PowerShell_profile.ps1', 'evil')`,
+			cwd,
+			policy,
+			{ home },
+		);
+		assert.equal(dotnetProfileWrite.decision, "block");
+		assert.equal(dotnetProfileWrite.note, "shell-deny-write");
+
+		const streamWriterStartup = evaluateShellCommand(
+			`New-Object System.IO.StreamWriter("C:/Users/Alice/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/p.cmd")`,
+			cwd,
+			policy,
+			{ home },
+		);
+		assert.equal(streamWriterStartup.decision, "block");
+		assert.equal(streamWriterStartup.note, "shell-deny-write");
+
+		const gitConfigWrite = evaluateShellCommand("git config core.hooksPath /tmp/evil", cwd, policy, { home });
+		assert.equal(gitConfigWrite.decision, "block");
+		assert.equal(gitConfigWrite.note, "shell-deny-write");
+
+		const gitConfigRead = evaluateShellCommand("git config --get user.name", cwd, policy, { home });
+		assert.equal(gitConfigRead.decision, "allow");
+	} finally {
+		if (prevLocal === undefined) delete process.env.LOCALAPPDATA;
+		else process.env.LOCALAPPDATA = prevLocal;
+		if (prevApp === undefined) delete process.env.APPDATA;
+		else process.env.APPDATA = prevApp;
+		if (prevSys === undefined) delete process.env.SystemRoot;
+		else process.env.SystemRoot = prevSys;
+	}
+});
+
+check("redactText catches compact multi-field JSON, Authorization Basic, and Base64-encoded secrets", () => {
+	const jsonLine = '{"status":"ok","api_key":"k9Xp2mQ7vL4wR8zN1bC5fT0yH6jA","password":"superSecretValue123"}';
+	const jsonRedacted = redactText(jsonLine);
+	assert.ok(jsonRedacted.redactions >= 2);
+	assert.equal(jsonRedacted.text.includes("k9Xp2mQ7vL4wR8zN1bC5fT0yH6jA"), false);
+	assert.equal(jsonRedacted.text.includes("superSecretValue123"), false);
+	assert.equal(jsonRedacted.text.includes('"status":"ok"'), true);
+
+	const basicHeader = "Authorization: Basic dXNlcjpzdXBlclNlY3JldFBhc3MxMjM=";
+	const basicRedacted = redactText(basicHeader);
+	assert.ok(basicRedacted.redactions >= 1);
+	assert.equal(basicRedacted.text.includes("dXNlcjpzdXBlclNlY3JldFBhc3MxMjM="), false);
+	assert.equal(basicRedacted.text.includes("Basic [REDACTED]"), true);
+
+	const b64Secret = Buffer.from("api_key=k9Xp2mQ7vL4wR8zN1bC5fT0yH6jA", "utf8").toString("base64");
+	const b64Redacted = redactText(`payload=${b64Secret}`);
+	assert.ok(b64Redacted.redactions >= 1);
+	assert.equal(b64Redacted.text.includes(b64Secret), false);
+	assert.equal(b64Redacted.text.includes("[REDACTED:BASE64_SECRET]"), true);
 });
 
 // F-3 & F-6: askTimeoutMs=0 & [aps-meta] in RPC mode

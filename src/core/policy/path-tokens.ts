@@ -55,10 +55,14 @@ export function isDirectoryPath(absolutePath: string): boolean | undefined {
 	}
 }
 
+const ENV_PATH_ANCHOR_RE =
+	/^(?:\$\{?env:[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|SystemRoot|windir|ProgramData))(?=$|[\\/])/i;
+
 export function looksLikePath(token: string): boolean {
 	if (!token || FLAG_PATTERN.test(token) || URL_PATTERN.test(token)) return false;
 	if (token === "." || token === "..") return true;
 	if (token.startsWith("~") || token.startsWith("/") || /^[A-Za-z]:[\\/]/.test(token)) return true;
+	if (ENV_PATH_ANCHOR_RE.test(token)) return true;
 	if (/^\.\.?[\\/]/.test(token)) return true;
 	if (token.startsWith(".") && token.length > 1) return true;
 	// Treat backslash as path separator only when not escaping a regex metacharacter (e.g. `\.env`).
@@ -147,7 +151,7 @@ export function listDirectoryFiles(absoluteDirectory: string, maximumDepth: numb
 function namesNothingButProse(token: string): boolean {
 	if (!WHITESPACE_PATTERN.test(token)) return false;
 	const posix = toPosixPath(token);
-	if (isRootedPath(posix) || posix.startsWith("~")) return false;
+	if (isRootedPath(posix) || posix.startsWith("~") || ENV_PATH_ANCHOR_RE.test(token)) return false;
 
 	return !RELATIVE_PATH_ANCHORS.some((anchor) => posix.startsWith(anchor));
 }

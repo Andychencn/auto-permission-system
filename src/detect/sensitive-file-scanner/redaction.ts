@@ -6,7 +6,7 @@
  * text blob with markers.
  */
 
-import { analyzeAssignment } from "./assignment.ts";
+import { analyzeAllAssignments } from "./assignment.ts";
 import { isJwtToken, TOKEN_REGEX } from "./jwt.ts";
 import { normalizeKey } from "./keys.ts";
 import { KNOWN_SECRET_FORMATS, URL_QUERY_CREDENTIAL_REGEX } from "./patterns.ts";
@@ -14,6 +14,35 @@ import type { RedactedText } from "./types.ts";
 import { looksLikeRealSecret } from "./value-analysis.ts";
 
 const QUERY_CREDENTIAL_GLOBAL = new RegExp(URL_QUERY_CREDENTIAL_REGEX.source, "gi");
+const BASE64_BLOB_REGEX = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])/g;
+
+function looksLikePrintableText(decoded: string): boolean {
+	if (decoded.length < 8) return false;
+	for (let i = 0; i < decoded.length; i++) {
+		const code = decoded.charCodeAt(i);
+		if (code === 0xfffd) return false;
+		if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function containsEncodedSecret(decoded: string): boolean {
+	if (/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/.test(decoded)) return true;
+	if (/\b(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]{12,}/i.test(decoded)) return true;
+	for (const format of KNOWN_SECRET_FORMATS) {
+		if (format.regex.test(decoded)) return true;
+	}
+	for (const line of decoded.split(/\r?\n/)) {
+		for (const hit of analyzeAllAssignments(line, true)) {
+			if (hit.value && looksLikeRealSecret(hit.value, normalizeKey(hit.keyword))) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
 
 /**
  * Build a preview that redacts the exact value span. The old quote-based
@@ -48,22 +77,25 @@ export function redactText(content: string): RedactedText {
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
-		const hit = analyzeAssignment(line, true);
+		const hits = analyzeAllAssignments(line, true).filter(
+			(hit) =>
+				hit.value !== null &&
+				hit.value.length > 0 &&
+				hit.valueStart < hit.valueEnd &&
+				looksLikeRealSecret(hit.value, normalizeKey(hit.keyword)),
+		);
 
-		if (!hit || hit.value === null || hit.value.length === 0) {
+		if (hits.length === 0) {
 			continue;
 		}
 
-		if (!looksLikeRealSecret(hit.value, normalizeKey(hit.keyword))) {
-			continue;
+		let updated = line;
+		for (let j = hits.length - 1; j >= 0; j--) {
+			const hit = hits[j];
+			updated = `${updated.slice(0, hit.valueStart)}***REDACTED***${updated.slice(hit.valueEnd)}`;
+			redactions += 1;
 		}
-
-		if (hit.valueStart >= hit.valueEnd) {
-			continue;
-		}
-
-		lines[i] = `${line.slice(0, hit.valueStart)}***REDACTED***${line.slice(hit.valueEnd)}`;
-		redactions += 1;
+		lines[i] = updated;
 	}
 
 	text = lines.join("\n");
@@ -102,6 +134,14 @@ export function redactText(content: string): RedactedText {
 		text = text.replace(bearer, "Bearer [REDACTED]");
 	}
 
+	const basic = /\bBasic[ \t]+[A-Za-z0-9+/=]{12,}/gi;
+	const basicMatches = text.match(basic);
+
+	if (basicMatches) {
+		redactions += basicMatches.length;
+		text = text.replace(basic, "Basic [REDACTED]");
+	}
+
 	const urlCredentials =
 		/(\b(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mssql|redis|rediss|amqp|https?|ftp|sftp|ssh):\/\/[^:@\s/]{1,256}):[^@\s/]{1,256}@/gi;
 
@@ -127,6 +167,22 @@ export function redactText(content: string): RedactedText {
 		redactions += matches.length;
 		text = text.replace(global, `[REDACTED:${format.label}]`);
 	}
+
+	text = text.replace(BASE64_BLOB_REGEX, (token) => {
+		if (token.length % 4 !== 0) {
+			return token;
+		}
+		try {
+			const decoded = Buffer.from(token, "base64").toString("utf8");
+			if (!looksLikePrintableText(decoded) || !containsEncodedSecret(decoded)) {
+				return token;
+			}
+			redactions += 1;
+			return "[REDACTED:BASE64_SECRET]";
+		} catch {
+			return token;
+		}
+	});
 
 	return { text, redactions };
 }

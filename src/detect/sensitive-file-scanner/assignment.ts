@@ -75,7 +75,7 @@ function extractSensitiveKey(left: string): string | null {
 	return null;
 }
 
-interface AssignmentAnalysis {
+export interface AssignmentAnalysis {
 	keyword: string;
 	value: string | null;
 	valueStart: number;
@@ -85,27 +85,21 @@ interface AssignmentAnalysis {
 
 const BLOCK_VALUE_REGEX = /^(?:[|>][+-]?|\\)$/;
 
-export function analyzeAssignment(line: string, allowUnquoted: boolean): AssignmentAnalysis | null {
-	const operator = findAssignmentOperator(line);
-
-	if (!operator) {
-		return null;
-	}
-
-	const key = extractSensitiveKey(line.slice(0, operator.start));
-
-	if (!key) {
-		return null;
-	}
-
-	const rest = line.slice(operator.end);
+function parseAssignmentAt(
+	line: string,
+	operatorStart: number,
+	operatorEnd: number,
+	key: string,
+	allowUnquoted: boolean,
+): { analysis: AssignmentAnalysis; nextIndex: number } {
+	const rest = line.slice(operatorEnd);
 	let index = 0;
 
 	while (index < rest.length && (rest[index] === " " || rest[index] === "\t")) {
 		index++;
 	}
 
-	const valueStart = operator.end + index;
+	const valueStart = operatorEnd + index;
 	const tail = rest.slice(index).trim();
 	const isBlock = tail === "" || BLOCK_VALUE_REGEX.test(tail);
 	const quote = rest[index];
@@ -128,30 +122,39 @@ export function analyzeAssignment(line: string, allowUnquoted: boolean): Assignm
 
 		if (end >= rest.length) {
 			return {
-				keyword: key,
-				value: null,
-				valueStart,
-				valueEnd: valueStart,
-				block: false,
+				analysis: {
+					keyword: key,
+					value: null,
+					valueStart,
+					valueEnd: valueStart,
+					block: false,
+				},
+				nextIndex: line.length,
 			};
 		}
 
 		return {
-			keyword: key,
-			value: rest.slice(index + 1, end),
-			valueStart: valueStart + 1,
-			valueEnd: operator.end + end,
-			block: false,
+			analysis: {
+				keyword: key,
+				value: rest.slice(index + 1, end),
+				valueStart: valueStart + 1,
+				valueEnd: operatorEnd + end,
+				block: false,
+			},
+			nextIndex: operatorEnd + end + 1,
 		};
 	}
 
 	if (!allowUnquoted || isBlock) {
 		return {
-			keyword: key,
-			value: null,
-			valueStart,
-			valueEnd: valueStart,
-			block: isBlock,
+			analysis: {
+				keyword: key,
+				value: null,
+				valueStart,
+				valueEnd: valueStart,
+				block: isBlock,
+			},
+			nextIndex: valueStart,
 		};
 	}
 
@@ -163,21 +166,113 @@ export function analyzeAssignment(line: string, allowUnquoted: boolean): Assignm
 
 	if (end === index) {
 		return {
-			keyword: key,
-			value: null,
-			valueStart,
-			valueEnd: valueStart,
-			block: false,
+			analysis: {
+				keyword: key,
+				value: null,
+				valueStart,
+				valueEnd: valueStart,
+				block: false,
+			},
+			nextIndex: valueStart,
 		};
 	}
 
 	return {
-		keyword: key,
-		value: rest.slice(index, end),
-		valueStart,
-		valueEnd: valueStart + (end - index),
-		block: false,
+		analysis: {
+			keyword: key,
+			value: rest.slice(index, end),
+			valueStart,
+			valueEnd: valueStart + (end - index),
+			block: false,
+		},
+		nextIndex: operatorEnd + end,
 	};
+}
+
+export function analyzeAssignment(line: string, allowUnquoted: boolean): AssignmentAnalysis | null {
+	const operator = findAssignmentOperator(line);
+
+	if (!operator) {
+		return null;
+	}
+
+	const key = extractSensitiveKey(line.slice(0, operator.start));
+
+	if (!key) {
+		return null;
+	}
+
+	return parseAssignmentAt(line, operator.start, operator.end, key, allowUnquoted).analysis;
+}
+
+/**
+ * Scan every `key = value` / `key: value` assignment on a single line
+ * (including compact single-line JSON objects with multiple fields).
+ */
+export function analyzeAllAssignments(line: string, allowUnquoted: boolean): AssignmentAnalysis[] {
+	const results: AssignmentAnalysis[] = [];
+	let segmentStart = 0;
+	let cursor = 0;
+
+	while (cursor < line.length) {
+		const ch = line[cursor];
+
+		if (ch === '"' || ch === "'" || ch === "`") {
+			let end = cursor + 1;
+			while (end < line.length) {
+				if (line[end] === "\\") {
+					end += 2;
+					continue;
+				}
+				if (line[end] === ch) break;
+				end++;
+			}
+			cursor = end + 1;
+			continue;
+		}
+
+		if (ch === "," || ch === ";" || ch === "{" || ch === "}") {
+			segmentStart = cursor + 1;
+			cursor++;
+			continue;
+		}
+
+		let isOperator = false;
+		if (ch === "=") {
+			const previous = line[cursor - 1];
+			const next = line[cursor + 1];
+			if (next === "=" || next === ">") {
+				cursor += 2;
+				continue;
+			}
+			if (previous !== "=" && previous !== "!" && previous !== "<" && previous !== ">") {
+				isOperator = true;
+			}
+		} else if (ch === ":") {
+			if (line[cursor + 1] !== ":" && line[cursor - 1] !== ":" && !(line[cursor + 1] === "/" && line[cursor + 2] === "/")) {
+				isOperator = true;
+			}
+		}
+
+		if (!isOperator) {
+			cursor++;
+			continue;
+		}
+
+		const left = line.slice(segmentStart, cursor);
+		const key = extractSensitiveKey(left);
+		const parsed = parseAssignmentAt(line, cursor, cursor + 1, key ?? "", allowUnquoted);
+
+		if (key) {
+			results.push(parsed.analysis);
+		}
+
+		const nextPos = Math.max(cursor + 1, parsed.nextIndex);
+		segmentStart = nextPos;
+		cursor = nextPos;
+	}
+
+	return results;
 }
 
 function leadingIndent(line: string): number {

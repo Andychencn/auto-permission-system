@@ -79,7 +79,21 @@ const INLINE_CODE_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-c", "-r", 
 
 /** File-writing APIs. Reading one of these next to a path is what a reader is not. */
 const WRITE_API_PATTERN =
-	/\b(?:writeFile|appendFile|createWriteStream|writeSync|writelines|write_text|write_bytes|openSync|shutil\.|copyFile|renameSync|unlinkSync|rmSync|rmdirSync|mkdirSync|chmodSync|truncate)|\.write\(/;
+	/\b(?:writeFile|appendFile|createWriteStream|writeSync|writelines|write_text|write_bytes|openSync|shutil\.|copyFile|renameSync|unlinkSync|rmSync|rmdirSync|mkdirSync|chmodSync|truncate|WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|AppendAllLines|StreamWriter|FileStream|Set-Content|Add-Content|Out-File)|\.write\(|\bgit\s+config\b/i;
+
+const DIRECT_DOTNET_WRITE_PATTERN =
+	/\b(?:WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|AppendAllLines|StreamWriter|FileStream)\b/i;
+
+const GIT_CONFIG_READONLY_FLAGS = new Set([
+	"--list",
+	"-l",
+	"--get",
+	"--get-all",
+	"--get-regexp",
+	"--get-urlmatch",
+	"--get-color",
+	"--get-colorbool",
+]);
 
 const IN_PLACE_EDITORS = new Set(["sed", "perl"]);
 const IN_PLACE_FLAG = /^(?:-i|--in-place)/;
@@ -144,11 +158,50 @@ function writePathCandidates(
 		}
 
 		if (isInlineCodeWrite(loweredHead, operands, segment)) {
+			for (const token of embeddedPathTokens(segment)) addPaths(token);
 			for (const operand of operands) {
 				for (const token of embeddedPathTokens(operand)) addPaths(token);
 			}
 
 			continue;
+		}
+
+		if (DIRECT_DOTNET_WRITE_PATTERN.test(segment)) {
+			for (const candidate of embeddedPathTokens(segment)) addPaths(candidate);
+			for (const token of tokens) {
+				for (const candidate of embeddedPathTokens(token)) addPaths(candidate);
+			}
+		}
+
+		if (loweredHead === "git") {
+			const subcommandIndex = operands.findIndex((operand) => !FLAG_PREFIX_PATTERN.test(operand));
+			if (subcommandIndex >= 0 && operands[subcommandIndex].toLowerCase() === "config") {
+				const configArgs = operands.slice(subcommandIndex + 1);
+				const isReadOnly = configArgs.some((arg) => GIT_CONFIG_READONLY_FLAGS.has(arg.toLowerCase()));
+				if (!isReadOnly) {
+					let explicitTarget: string | undefined;
+					let isGlobal = false;
+					for (let i = 0; i < configArgs.length; i++) {
+						const arg = configArgs[i];
+						const lower = arg.toLowerCase();
+						if (lower === "--global") {
+							isGlobal = true;
+						} else if (lower === "-f" || lower === "--file") {
+							explicitTarget = configArgs[i + 1];
+							i++;
+						} else if (lower.startsWith("--file=")) {
+							explicitTarget = arg.slice("--file=".length);
+						}
+					}
+					if (explicitTarget) {
+						addPaths(explicitTarget);
+					} else if (isGlobal) {
+						addPaths("~/.gitconfig");
+					} else {
+						addPaths(".git/config");
+					}
+				}
+			}
 		}
 
 		if (WRITE_COMMANDS.has(loweredHead)) {

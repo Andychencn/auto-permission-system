@@ -2,7 +2,11 @@ import { homedir } from "node:os";
 import { deniedReadCandidates } from "./fence.ts";
 import { deniedWriteCandidates } from "./write-fence.ts";
 import { matchedAskCommands } from "./commands.ts";
+import { expandPathEnvVars } from "./user-path.ts";
 import type { FilesystemPolicy } from "./classify.ts";
+
+const UNRESOLVED_SENSITIVE_ENV_RE =
+	/(?:\$\{?env:|%)(APPDATA|LOCALAPPDATA|USERPROFILE|SystemRoot|windir|ProgramData|HOME)\b\}?%?/i;
 
 export const SENSITIVE_SHELL_ENV_KEYS = new Set([
 	"pi_coding_agent_dir",
@@ -81,6 +85,16 @@ export function evaluateShellCommand(
 				note: "shell-credential-dump",
 			};
 		}
+	}
+
+	const expandedPreview = expandPathEnvVars(trimmed, home, process.env);
+	const unresolvedSensitive = UNRESOLVED_SENSITIVE_ENV_RE.exec(expandedPreview);
+	if (unresolvedSensitive) {
+		return {
+			decision: "block",
+			reason: `Command blocked by policy: unresolved sensitive environment path (${unresolvedSensitive[0]}) is not permitted.`,
+			note: "shell-unresolved-sensitive-env",
+		};
 	}
 
 	const denyCommands = policy.commands?.deny ?? [];
